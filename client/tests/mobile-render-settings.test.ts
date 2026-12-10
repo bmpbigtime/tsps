@@ -63,7 +63,7 @@ async function main(): Promise<void> {
     // The same override on a phone still beats the Auto mobile cap, even though handheld memory
     // budgets stay in force for workers/caches.
     const phoneFacts = {
-        handheld: true, ios: true, phone: true, coarsePointer: true,
+        handheld: true, constrainedPhone: true, ios: true, phone: true, coarsePointer: true,
         cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "phone-explicit",
     };
     const phonePolicy = computePerformancePolicy(config, { facts: phoneFacts, probe: false });

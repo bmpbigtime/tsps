@@ -7,6 +7,7 @@ import { mat4, vec3 } from "gl-matrix";
 import { isMobileMode, isWebGPUSupported } from "../../common/utils/DeviceUtil";
 import { GameRenderer } from "../../game/GameRenderer";
 import { getPerformancePolicy, webgpuSampleCount, type PerformancePolicy } from "../../game/performance/PerformancePolicy";
+import { phoneBreadcrumb } from "../../game/performance/PhoneBreadcrumb";
 import type {
     HitsplatEventPayload,
     LocChangeOptions,
@@ -532,6 +533,7 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
         partial?: "door" | "loc",
         batch?: LocReloadBatch,
     ): Promise<void> {
+        const buildStartedAt = performance.now();
         const epoch = this.mapLoadEpoch;
         this.locUpdates.applyGamemode();
         const locVersion = this.locUpdates.version(mapX, mapY);
@@ -565,9 +567,14 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
                 return;
             }
             if (!mapData) {
+                phoneBreadcrumb("map-invalid", `${mapX | 0},${mapY | 0}`);
                 this.mapManager.addInvalidMap(mapX, mapY);
                 return;
             }
+            phoneBreadcrumb(
+                "map-built",
+                `${mapX | 0},${mapY | 0} ${Math.round(performance.now() - buildStartedAt)}ms`,
+            );
             mapData.minimapInput = input;
             const queued = { mapData, streamGeneration, locVersion };
             if (batch) batch.ready.push(queued);

@@ -9,11 +9,11 @@ import {
 } from "../game/performance/PerformancePolicy";
 
 const desktopFacts: PerformanceFacts = {
-    handheld: false, ios: false, phone: false, coarsePointer: false,
+    handheld: false, constrainedPhone: false, ios: false, phone: false, coarsePointer: false,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "defaults-desktop",
 };
 const mobileFacts: PerformanceFacts = {
-    handheld: true, ios: false, phone: true, coarsePointer: true,
+    handheld: true, constrainedPhone: true, ios: false, phone: true, coarsePointer: true,
     cores: 8, coresKnown: true, deviceMemoryGb: 4, signature: "defaults-mobile",
 };
 

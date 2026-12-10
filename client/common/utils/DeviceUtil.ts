@@ -133,6 +133,39 @@ export const forceMobileMode =
 export const isDebugMode = urlParams?.has("debug") ?? false;
 export const showAllTimers = urlParams?.has("timers") ?? false;
 
+/**
+ * A deliberately narrow phone tier. `isHandheldDevice` also covers tablets, touch laptops and
+ * `?mobile=1`; changing memory behaviour for those would be a regression. iPadOS reports a
+ * desktop Safari UA ("Macintosh"), so only an explicit `iPhone` UA matches here.
+ * `?tier=phone` / `?tier=full` force either side for testing on a desktop browser.
+ */
+export type PhoneTierOverride = "phone" | "full";
+
+export function readPhoneTierOverride(search: string | null | undefined): PhoneTierOverride | undefined {
+    if (!search) return undefined;
+    try {
+        const tier = new URLSearchParams(search).get("tier");
+        return tier === "phone" || tier === "full" ? tier : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export function resolveConstrainedPhone(userAgent: string, tier?: PhoneTierOverride): boolean {
+    if (tier === "phone") return true;
+    if (tier === "full") return false;
+    return /iPhone/i.test(userAgent);
+}
+
+export const phoneTierOverride = readPhoneTierOverride(
+    typeof window !== "undefined" ? window.location?.search : undefined,
+);
+
+/** Phones only, including the URL overrides; never tablets, iPads or `?mobile=1` desktops. */
+export function isConstrainedPhone(): boolean {
+    return resolveConstrainedPhone(userAgent, phoneTierOverride);
+}
+
 // Layout/mobile UI mode should only follow actual handheld/tablet platforms (plus overrides),
 // not generic touch-capable desktop hardware.
 export const isMobileMode = checkAndroid() || isIos || forceMobileMode;

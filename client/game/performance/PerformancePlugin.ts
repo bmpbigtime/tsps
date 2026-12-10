@@ -21,6 +21,10 @@ function applyPolicyToClient(client: OsrsClient | undefined, policy: Performance
     MapManager.lowEnd = policy.nearbyOnlyMaps;
     setMapSquareCacheLimit(policy.mapSquareCacheLimit);
     setSceneChunkCacheLimits(policy.sceneChunkMaxSquares, policy.sceneChunkMaxBytes);
+    try {
+        client?.renderer?.mapManager.setMaxMapRadius(policy.mapRadiusCap);
+        client?.renderer?.mapManager.setMaxExpandedMapLoading(policy.mapExpandedLoadingCap);
+    } catch {}
     const renderer = client?.renderer as
         | (OsrsClient["renderer"] & { applyPerformancePolicy?: (policy: PerformancePolicy) => void })
         | undefined;

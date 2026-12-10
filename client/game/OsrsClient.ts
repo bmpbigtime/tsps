@@ -35,6 +35,7 @@ import {
     tooltipsEnabledByDefault,
 } from "../common/utils/DeviceUtil";
 import { clamp } from "../common/utils/MathUtil";
+import { phoneBreadcrumb } from "./performance/PhoneBreadcrumb";
 import { MINIMAP_STATE } from "../runelite/api/gameval/VarbitID";
 import {
     BLUE_FIRE,
@@ -6152,6 +6153,9 @@ export class OsrsClient {
     updateGameState(newState: GameState): void {
         const oldState = this.gameState;
         if (oldState === newState) return;
+        if (newState === GameState.CONNECTING) phoneBreadcrumb("login");
+        else if (newState === GameState.LOADING_GAME) phoneBreadcrumb("loading-game");
+        else if (newState === GameState.LOGGED_IN) phoneBreadcrumb("logged-in");
 
         if (shouldFadeOutLoginMusicForTransition(oldState, newState)) {
             this.cancelPendingLoginMusicStart();

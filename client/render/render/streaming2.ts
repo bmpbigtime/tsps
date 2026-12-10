@@ -158,6 +158,7 @@ import { InteractType } from "../InteractType";
 import { profiler } from "../PerformanceProfiler";
 import { PlayerChatheadFactory } from "../PlayerChatheadFactory";
 import { resolveFogRange } from "../RenderDistancePolicy";
+import { phoneBreadcrumb } from "../../game/performance/PhoneBreadcrumb";
 import { WebGLMapSquare } from "../WebGLMapSquare";
 import { WorldEntityAnimator } from "../WorldEntityAnimator";
 import { SceneBuffer } from "../buffer/SceneBuffer";
@@ -302,6 +303,10 @@ export async function queueLoadMap(host: WebGLOsrsRendererHost,
         if (mapData && host.isValidMapData(mapData)) {
             mapData.minimapInput = input;
             mapData.locReloadVersion = locReloadVersion;
+            phoneBreadcrumb(
+                "map-built",
+                `${mapX | 0},${mapY | 0} ${Math.round(performance.now() - queuedAt)}ms`,
+            );
             markMapWorkerReady(mapData, queuedAt);
             if (typeof locReloadBatchId === "number") {
                 host.resolveLocReloadBatchMap(locReloadBatchId, mapId, mapData);

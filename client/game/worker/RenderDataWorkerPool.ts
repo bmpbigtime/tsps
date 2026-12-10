@@ -9,6 +9,7 @@ import { ObservablePromise } from "threads/dist/observable-promise";
 
 import { canUseSharedArrayBuffer, LoadedCache } from "../Caches";
 import { getWorkerPerformancePolicy } from "../performance/PerformancePolicy";
+import { phoneBreadcrumb } from "../performance/PhoneBreadcrumb";
 import { CustomItemRegistry } from "../../custom/items/CustomItemRegistry";
 import { CustomModelRegistry } from "../../custom/items/CustomModelRegistry";
 import { getDefinitionArchives } from "../../custom/archives/ArchivedDefinitionStore";
@@ -147,6 +148,11 @@ export class RenderDataWorkerPool {
         const id = ++this.nextMapBuildId;
         const run = async (worker: RenderDataWorkerThread) => {
             signal?.throwIfAborted();
+            // This is the worker slot actually picking the build up, not the earlier request.
+            const map = input as Partial<SdMapLoaderInput>;
+            if (typeof map.mapX === "number" && typeof map.mapY === "number") {
+                phoneBreadcrumb("map-build", `${map.mapX | 0},${map.mapY | 0}`);
+            }
             const cancel = () => { void worker.cancelLoad(id).catch(() => {}); };
             signal?.addEventListener("abort", cancel, { once: true });
             try { return await worker.load(loader, input, id) as D; }

@@ -2,10 +2,12 @@ import { ConfigManager } from "@runelite/client/config/ConfigManager";
 import {
     checkMobile,
     hasCoarsePointer,
+    isConstrainedPhone,
     isHandheldDevice,
     isIos,
 } from "../../common/utils/DeviceUtil";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
+import { isPhoneSafeMode } from "./PhoneBreadcrumb";
 
 export type PerformanceTier = "low" | "medium" | "high";
 export type PerformancePreset = "auto-mobile" | "low" | "medium" | "high";
@@ -13,6 +15,8 @@ export type PerformancePreset = "auto-mobile" | "low" | "medium" | "high";
 export interface PerformanceFacts {
     /** Phones, tablets and iOS: handheld memory budgets apply. */
     handheld: boolean;
+    /** iPhone UA (or `?tier=phone`), excluding iPadOS desktop mode and tablets. */
+    constrainedPhone: boolean;
     ios: boolean;
     phone: boolean;
     coarsePointer: boolean;
@@ -31,6 +35,14 @@ export interface PerformancePolicy {
     tier: PerformanceTier;
     auto: boolean;
     facts: PerformanceFacts;
+    /** The phone crash-loop fallback is active for this launch. */
+    safeMode: boolean;
+    /** Safe mode skips IndexedDB hit reads; the writes stay for normal launches. */
+    mapSquareCacheReads: boolean;
+    /** 0 = no cap; safe mode keeps the map grid at a 3x3 square radius. */
+    mapRadiusCap: number;
+    /** -1 = no cap; safe mode builds no expanded scenery padding outside the scene window. */
+    mapExpandedLoadingCap: number;
     /** Effective WebGL scene scale (1 = native); the UI is unaffected. */
     sceneResolution: number;
     /** Cap applied to the selected/hardware draw distance. */
@@ -90,14 +102,19 @@ export function getPerformanceFacts(): PerformanceFacts {
         ? readNumber((navigator as Navigator & { deviceMemory?: number }).deviceMemory)
         : undefined;
     const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const constrainedPhone = isConstrainedPhone();
     return {
-        handheld: isHandheldDevice,
+        // `?tier=phone` on desktop must exercise the handheld caps too, or it tests nothing.
+        handheld: isHandheldDevice || constrainedPhone,
+        constrainedPhone,
         ios: isIos,
-        phone: checkMobile(),
+        phone: checkMobile() || constrainedPhone,
         coarsePointer: hasCoarsePointer,
         cores,
         coresKnown,
         deviceMemoryGb: memory,
+        // Keep the desktop key format stable: changing it would re-probe Auto and could pick a
+        // different tier on a desktop that was already settled. Handhelds never read this cache.
         signature: `v3:${isHandheldDevice ? "handheld" : "desktop"}:${isIos ? "ios" : "web"}:${coresKnown ? cores : "?"}:${memory ?? "?"}:${ua}`,
     };
 }
@@ -415,33 +432,42 @@ function buildPolicy(
         ? Math.min(base.sceneChunkMaxBytes, handheldCaps.sceneChunkMaxBytes)
         : base.sceneChunkMaxBytes;
 
+    // A phone that died before its first frame starts here: one worker, one square of
+    // IndexedDB hits skipped, no off-scene padding, and a deliberately small draw radius.
+    // This is startup-only; a stable session clears it for the next launch.
+    const safeMode = facts.constrainedPhone && isPhoneSafeMode();
+
     return {
         mode,
         preset,
         tier,
         auto,
         facts,
-        sceneResolution: explicitSceneResolution ?? base.sceneResolution,
-        drawDistanceCap: explicitDrawDistance ?? base.drawDistanceCap,
-        lodThresholdCap: base.lodThresholdCap,
-        fpsLimit: explicitFps ?? base.fpsLimit,
-        sceneMsaaSamples: base.sceneMsaaSamples,
-        workerCount,
-        mapSquareCacheLimit,
-        sceneChunkMaxSquares,
-        sceneChunkMaxBytes,
+        safeMode,
+        mapSquareCacheReads: !safeMode,
+        mapRadiusCap: safeMode ? 1 : 0,
+        mapExpandedLoadingCap: safeMode ? 0 : -1,
+        sceneResolution: safeMode ? 0.5 : explicitSceneResolution ?? base.sceneResolution,
+        drawDistanceCap: safeMode ? 8 : explicitDrawDistance ?? base.drawDistanceCap,
+        lodThresholdCap: safeMode ? 4 : base.lodThresholdCap,
+        fpsLimit: safeMode ? 30 : explicitFps ?? base.fpsLimit,
+        sceneMsaaSamples: safeMode ? 0 : base.sceneMsaaSamples,
+        workerCount: safeMode ? 1 : workerCount,
+        mapSquareCacheLimit: safeMode ? 1 : mapSquareCacheLimit,
+        sceneChunkMaxSquares: safeMode ? 1 : sceneChunkMaxSquares,
+        sceneChunkMaxBytes: safeMode ? Math.min(16 << 20, sceneChunkMaxBytes) : sceneChunkMaxBytes,
         cacheFullDat2: handheld ? false : base.cacheFullDat2,
         cacheRestore: handheld ? false : base.cacheRestore,
         cachePrefetch: handheld ? false : base.cachePrefetch,
         nearbyOnlyMaps: handheld ? true : base.nearbyOnlyMaps,
         oneMapSquarePerFrame: base.oneMapSquarePerFrame,
-        hudMaxHz: base.hudMaxHz,
-        hudSizeCacheMs: base.hudSizeCacheMs,
-        unanimatedPlayerCount: base.unanimatedPlayerCount,
-        maxPlayersPerMap: base.maxPlayersPerMap,
+        hudMaxHz: safeMode ? 20 : base.hudMaxHz,
+        hudSizeCacheMs: safeMode ? 1000 : base.hudSizeCacheMs,
+        unanimatedPlayerCount: safeMode ? 10 : base.unanimatedPlayerCount,
+        maxPlayersPerMap: safeMode ? 16 : base.maxPlayersPerMap,
         reducedOverlayWork: base.reducedOverlayWork,
         colorBanding: base.colorBanding,
-        autoFogDepthFactor: base.autoFogDepthFactor,
+        autoFogDepthFactor: safeMode ? 0.6 : base.autoFogDepthFactor,
         explicitDrawDistance,
         explicitFpsLimit: explicitFps,
     };
@@ -530,6 +556,7 @@ export function getPerformanceMode(): PerformanceMode {
 /** The subset a render worker needs; workers cannot read the saved config themselves. */
 export interface WorkerPerformancePolicy {
     mapSquareCacheLimit: number;
+    mapSquareCacheReads: boolean;
     sceneChunkMaxSquares: number;
     sceneChunkMaxBytes: number;
 }
@@ -538,6 +565,7 @@ export function getWorkerPerformancePolicy(): WorkerPerformancePolicy {
     const policy = getPerformancePolicy();
     return {
         mapSquareCacheLimit: policy.mapSquareCacheLimit,
+        mapSquareCacheReads: policy.mapSquareCacheReads,
         sceneChunkMaxSquares: policy.sceneChunkMaxSquares,
         sceneChunkMaxBytes: policy.sceneChunkMaxBytes,
     };

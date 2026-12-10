@@ -12,6 +12,7 @@ import {
     readSquare,
     recordVarReads,
     setMapSquareCacheLimit,
+    setMapSquareCacheReadsEnabled,
     shouldStore,
     trackVarReads,
     varReadsMatch,
@@ -346,10 +347,13 @@ const inputUpdates = new WorkerInputUpdates();
 const worker = {
     setPerformancePolicy(policy: {
         mapSquareCacheLimit: number;
+        mapSquareCacheReads?: boolean;
         sceneChunkMaxSquares: number;
         sceneChunkMaxBytes: number;
     }): void {
         setMapSquareCacheLimit(policy.mapSquareCacheLimit);
+        // Older callers do not send this; reads stay on unless safe mode explicitly disables them.
+        setMapSquareCacheReadsEnabled(policy.mapSquareCacheReads !== false);
         setSceneChunkCacheLimits(policy.sceneChunkMaxSquares, policy.sceneChunkMaxBytes);
     },
     /** This worker's palette: minimap and world map tiles are drawn from it. */

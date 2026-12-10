@@ -88,7 +88,7 @@ client.isOnLoginScreen = () => false;
 
 // Auto resolves by hardware facts and the probe, not by the GPU name.
 const desktopFacts = (cores: number, memory?: number) => ({
-    handheld: false, ios: false, phone: false, coarsePointer: false,
+    handheld: false, constrainedPhone: false, ios: false, phone: false, coarsePointer: false,
     cores, coresKnown: true, deviceMemoryGb: memory, signature: `t:${cores}:${memory ?? "?"}`,
 });
 assert.equal(resolveAutoTier(desktopFacts(2)), "low", "two cores is Low");
@@ -100,7 +100,7 @@ assert.equal(resolveAutoTier({ ...desktopFacts(8, 8), handheld: true, signature:
 
 // Phone/tablet memory caps survive High.
 const handheldFacts = {
-    handheld: true, ios: false, phone: true, coarsePointer: true,
+    handheld: true, constrainedPhone: true, ios: false, phone: true, coarsePointer: true,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "phone-high",
 };
 const mobileHigh = computePerformancePolicy(config, { facts: handheldFacts, probe: false });

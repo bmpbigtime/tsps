@@ -32,11 +32,11 @@ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
 } });
 
 const desktopFacts: PerformanceFacts = {
-    handheld: false, ios: false, phone: false, coarsePointer: false,
+    handheld: false, constrainedPhone: false, ios: false, phone: false, coarsePointer: false,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "fixes-desktop",
 };
 const phoneFacts: PerformanceFacts = {
-    handheld: true, ios: false, phone: true, coarsePointer: true,
+    handheld: true, constrainedPhone: true, ios: false, phone: true, coarsePointer: true,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "fixes-phone",
 };
 

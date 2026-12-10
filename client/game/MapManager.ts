@@ -1,4 +1,5 @@
 import { CHUNK_SIZE } from "../common/instance/InstanceTypes";
+import { phoneBreadcrumb } from "./performance/PhoneBreadcrumb";
 import { MapFileIndex, getMapSquareId } from "../rs/map/MapFileIndex";
 import { Scene } from "../rs/scene/Scene";
 import { Camera } from "./Camera";
@@ -164,6 +165,19 @@ export class MapManager<T extends MapSquare> {
     setMaxResidentMaps(limit: number): void {
         // Hard safety cap to avoid accidental multi-GB GPU/CPU memory growth.
         this.maxResidentMaps = Math.max(0, Math.min(limit | 0, 256));
+    }
+
+    private maxMapRadius = 0;
+    private maxExpandedMapLoading = -1;
+
+    /** 0 = unlimited. Safe mode keeps the phone's square grid at radius 1 (a 3x3 square). */
+    setMaxMapRadius(limit: number): void {
+        this.maxMapRadius = Math.max(0, Math.min(limit | 0, 8));
+    }
+
+    /** -1 = unlimited. Safe mode disables HD/distant scenery padding outside the 104x104 window. */
+    setMaxExpandedMapLoading(limit: number): void {
+        this.maxExpandedMapLoading = limit < 0 ? -1 : Math.max(0, Math.min(limit | 0, MapManager.SCENE_MAX_EXPANDED_LEVEL));
     }
 
     init(mapFileIndex: MapFileIndex, fillEmptyTerrain: boolean): void {
@@ -441,6 +455,7 @@ export class MapManager<T extends MapSquare> {
         if (retryAfter !== undefined && Date.now() < retryAfter) return false;
         this.mapLoadRetryAfter.delete(mapId);
         this.loadingMapIds.add(mapId);
+        phoneBreadcrumb("map-request", `${mapX | 0},${mapY | 0}`);
         try {
             this.loadMapFunction(mapX, mapY, streamGeneration | 0);
         } catch (error) {
@@ -634,12 +649,16 @@ export class MapManager<T extends MapSquare> {
         this.activeExpandedMapLoading = this.currentExpandedMapLoading;
         this.pruneOutsideGrid(this.gridMapIdSet);
         this.gridTransitionPending = false;
+        phoneBreadcrumb("publish", `squares=${this.activeGridMapCount} rev=${this.gridRevision}`);
     }
 
     private resolveExpandedMapLoading(expandedMapLoading?: number, distance = 0): number {
         const cap = Math.max(MapManager.SCENE_MAX_EXPANDED_LEVEL,
             MapManager.getSceneryPadding(Math.min(1024, distance)));
-        return Math.max(0, Math.min(cap, Number(expandedMapLoading) | 0));
+        const resolved = Math.max(0, Math.min(cap, Number(expandedMapLoading) | 0));
+        return this.maxExpandedMapLoading >= 0
+            ? Math.min(resolved, this.maxExpandedMapLoading)
+            : resolved;
     }
 
     private collectRenderGridMapIds(posX: number, posZ: number): number[] {
@@ -681,6 +700,7 @@ export class MapManager<T extends MapSquare> {
         streamRangeTiles?: number,
         retainReducedSceneryUntil?: number,
     ): void {
+        if (this.maxMapRadius > 0) mapRadius = Math.min(mapRadius, this.maxMapRadius);
         // In instance mode, skip grid rebuild entirely — only render the instance scene
         if (ClientState.inInstance) {
             if (this.retainedSceneryMapIds.size > 0) this.releaseRetainedScenery();

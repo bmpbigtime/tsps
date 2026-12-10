@@ -25,6 +25,7 @@ import {
     isTouchDevice,
 } from "../common/utils/DeviceUtil";
 import { getPerformancePolicy } from "./performance/PerformancePolicy";
+import { PhoneStatusOverlay } from "./performance/PhoneStatusOverlay";
 import {
     describeStorageShortfall,
     ensurePersistentStorage,
@@ -681,6 +682,7 @@ function OsrsClientApp() {
         <div className={appClassName}>
             {bannerWrapper}
             {content}
+            <PhoneStatusOverlay />
             {cacheEditor ? (
                 <Suspense fallback={null}>
                     <CacheEditor client={osrsClient} />

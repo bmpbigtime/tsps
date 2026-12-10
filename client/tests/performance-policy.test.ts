@@ -10,11 +10,11 @@ import {
 } from "../game/performance/PerformancePolicy";
 
 const desktop: PerformanceFacts = {
-    handheld: false, ios: false, phone: false, coarsePointer: false,
+    handheld: false, constrainedPhone: false, ios: false, phone: false, coarsePointer: false,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "policy-desktop",
 };
 const phone: PerformanceFacts = {
-    handheld: true, ios: false, phone: true, coarsePointer: true,
+    handheld: true, constrainedPhone: true, ios: false, phone: true, coarsePointer: true,
     cores: 8, coresKnown: true, deviceMemoryGb: 4, signature: "policy-phone",
 };
 
@@ -112,6 +112,7 @@ workerConfig.setConfigValue(PerformanceConfig, "mode", PerformanceMode.MEDIUM);
 initPerformancePolicy(workerConfig);
 assert.deepEqual(getWorkerPerformancePolicy(), {
     mapSquareCacheLimit: 128,
+    mapSquareCacheReads: true,
     sceneChunkMaxSquares: 2,
     sceneChunkMaxBytes: 64 << 20,
 });

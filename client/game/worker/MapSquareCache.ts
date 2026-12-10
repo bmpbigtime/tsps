@@ -26,6 +26,20 @@ export function setMapSquareCacheLimit(limit: number): void {
     MAX_SQUARES = Math.max(1, Math.min(256, limit | 0));
 }
 
+let readsEnabled = true;
+
+/**
+ * Safe mode turns stored-square hits off: a 13-35 MB structured clone on a phone that is already
+ * dying makes the next launch worse. Writes stay on for the normal launch that follows.
+ */
+export function setMapSquareCacheReadsEnabled(enabled: boolean): void {
+    readsEnabled = !!enabled;
+}
+
+export function isMapSquareCacheReadsEnabled(): boolean {
+    return readsEnabled;
+}
+
 const DB_NAME = "map-square-cache";
 
 /** [0 = varbit, 1 = varp, id, value] read while building; a hit needs the same values now. */
@@ -219,6 +233,7 @@ export function compactSquareGeometry(data: SdMapData): boolean {
 
 /** Every failure resolves to "no cache": map loading must never depend on storage. */
 export async function readSquare(key: string): Promise<Entry | undefined> {
+    if (!readsEnabled) return undefined;
     try {
         const db = await openDb();
         if (!db) return undefined;

@@ -7,6 +7,7 @@ import { clientCycleFraction } from "./ecs/RenderGlide";
 import { getClientCycleFloat } from "../network/ServerConnection";
 import { SceneBuilder } from "../rs/scene/SceneBuilder";
 import { getPerformancePolicy } from "./performance/PerformancePolicy";
+import { markPhoneFirstFrame } from "./performance/PhoneBreadcrumb";
 import { clamp } from "../common/utils/MathUtil";
 import { ProjectionType } from "./Camera";
 import { OsrsRendererType } from "./GameRenderers";
@@ -273,6 +274,9 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
         super();
         // Keep the number of queued map loads low to cap memory spikes
         this.mapManager = new MapManager(osrsClient.workerPool.size, this.queueLoadMap.bind(this));
+        const policy = getPerformancePolicy();
+        this.mapManager.setMaxMapRadius(policy.mapRadiusCap);
+        this.mapManager.setMaxExpandedMapLoading(policy.mapExpandedLoadingCap);
         this.mapManager.mapRemovedListeners.add((map) => {
             this.minimapSources.delete(getMapSquareId(map.mapX, map.mapY));
             for (let level = 0; level < 4; level++) this.minimapRequests.delete(getMapPlaneId(map.mapX, map.mapY, level));
@@ -899,6 +903,12 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
 
     override onFrameEnd(): void {
         super.onFrameEnd();
+
+        // The map manager only fills visibleMaps from squares it can actually draw, so this is
+        // the first frame with world geometry rather than the first callback.
+        if (this.mapManager.visibleMapCount > 0) {
+            markPhoneFirstFrame(this.stats.frameCount);
+        }
 
         // URL/search params syncing removed; no-op when camera updates
 
