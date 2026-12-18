@@ -107,11 +107,21 @@ const mobileHigh = computePerformancePolicy(config, { facts: handheldFacts, prob
 assert.equal(mobileHigh.tier, "high");
 assert.equal(mobileHigh.workerCount, 1, "handheld worker cap");
 assert.equal(mobileHigh.mapSquareCacheLimit, 64, "handheld map cache cap");
+assert.equal(mobileHigh.drawDistanceCap, 12, "handheld draw distance cap survives High");
+assert.equal(mobileHigh.lodThresholdCap, 6, "handheld LOD cap survives High");
+assert.equal(mobileHigh.oneMapSquarePerFrame, true, "handheld builds at most one map square per frame");
 assert.equal(mobileHigh.sceneChunkMaxSquares, 1, "handheld chunk square cap");
 assert.equal(mobileHigh.sceneChunkMaxBytes, 24 << 20, "handheld chunk byte cap");
 assert.equal(mobileHigh.cacheFullDat2, false, "handhelds never load the full dat2");
 assert.equal(mobileHigh.cacheRestore, false);
 assert.equal(mobileHigh.cachePrefetch, false);
 assert.equal(mobileHigh.nearbyOnlyMaps, true, "handhelds keep near-only map building even on High");
+
+config.setConfigValue(PerformanceConfig, "mode", PerformanceMode.MEDIUM);
+const mobileMedium = computePerformancePolicy(config, { facts: handheldFacts, probe: false });
+assert.equal(mobileMedium.preset, "medium");
+assert.equal(mobileMedium.drawDistanceCap, 12, "handheld Medium keeps Low's resident map footprint");
+assert.equal(mobileMedium.lodThresholdCap, 6);
+assert.equal(mobileMedium.oneMapSquarePerFrame, true);
 
 console.log("low-end device: Performance preset owns scene scale and worker/cache budgets");

@@ -101,6 +101,7 @@ overridden.setConfigValue(PerformanceConfig, "drawDistance", 120);
 overridden.setConfigValue(PerformanceConfig, "fpsLimit", 0);
 const custom = computePerformancePolicy(overridden, { facts: phone, probe: false });
 assert.equal(custom.sceneResolution, 0.8);
+assert.equal(custom.drawDistanceCap, 120, "explicit draw distance is not clipped by the phone cap");
 assert.equal(custom.explicitDrawDistance, 120);
 assert.equal(custom.fpsLimit, 0);
 assert.equal(custom.explicitFpsLimit, 0);

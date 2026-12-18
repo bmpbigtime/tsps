@@ -74,6 +74,11 @@ const LOW_END_PLUGIN_KEY = "lowenddeviceplugin";
 const handheldCaps = {
     workerCount: 1,
     mapSquareCacheLimit: 64,
+    // Keep a phone's resident map window and per-frame upload work at Low's footprint even
+    // if Medium/High is selected. The Medium/High presets loaded four full squares at ~97 MB
+    // of geometry on an iPhone right before a WebKit kill; Low's 12-tile view loaded two.
+    drawDistanceCap: 12,
+    lodThresholdCap: 6,
     sceneChunkMaxSquares: 1,
     sceneChunkMaxBytes: 24 << 20,
     // Interim until the resource ledger can prove 2x fits at the current canvas size.
@@ -411,6 +416,12 @@ function buildPolicy(
     const mapSquareCacheLimit = handheld
         ? Math.min(base.mapSquareCacheLimit, handheldCaps.mapSquareCacheLimit)
         : base.mapSquareCacheLimit;
+    const drawDistanceCap = handheld
+        ? Math.min(base.drawDistanceCap, handheldCaps.drawDistanceCap)
+        : base.drawDistanceCap;
+    const lodThresholdCap = handheld
+        ? Math.min(base.lodThresholdCap, handheldCaps.lodThresholdCap)
+        : base.lodThresholdCap;
     const sceneChunkMaxSquares = handheld
         ? Math.min(base.sceneChunkMaxSquares, handheldCaps.sceneChunkMaxSquares)
         : base.sceneChunkMaxSquares;
@@ -428,8 +439,8 @@ function buildPolicy(
         auto,
         facts,
         sceneResolution: explicitSceneResolution ?? base.sceneResolution,
-        drawDistanceCap: explicitDrawDistance ?? base.drawDistanceCap,
-        lodThresholdCap: base.lodThresholdCap,
+        drawDistanceCap: explicitDrawDistance ?? drawDistanceCap,
+        lodThresholdCap,
         fpsLimit: explicitFps ?? base.fpsLimit,
         sceneMsaaSamples,
         workerCount,
@@ -440,7 +451,7 @@ function buildPolicy(
         cacheRestore: handheld ? false : base.cacheRestore,
         cachePrefetch: handheld ? false : base.cachePrefetch,
         nearbyOnlyMaps: handheld ? true : base.nearbyOnlyMaps,
-        oneMapSquarePerFrame: base.oneMapSquarePerFrame,
+        oneMapSquarePerFrame: handheld ? true : base.oneMapSquarePerFrame,
         hudMaxHz: base.hudMaxHz,
         hudSizeCacheMs: base.hudSizeCacheMs,
         unanimatedPlayerCount: base.unanimatedPlayerCount,
