@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { itemSpriteCacheLimit } from "../common/utils/HandheldMemoryLimits";
 import type { CacheIndex } from "../rs/cache/CacheIndex";
 import { ItemIconRenderer } from "../ui/item/ItemIconRenderer";
 import type { GLRenderer } from "../widgets/gl/renderer";
@@ -47,5 +48,46 @@ for (let i = 0; i < 3000; i++) {
 assert.equal(renderer.itemSpriteCache.size, 2048, "item sprite cache is capped");
 assert.ok(!renderer.itemSpriteCache.has(0n), "oldest sprite is evicted");
 assert.ok(renderer.itemSpriteCache.has(2999n), "newest sprite is kept");
+
+// Handheld caps are lower and use the same eviction paths.
+const handheldTextures = new Map<string, { tex: object; w: number; h: number }>();
+const handheldDeleted: string[] = [];
+const handheldGlr = {
+    textures: handheldTextures,
+    getTexture: (key: string) => handheldTextures.get(key),
+    createTextureFromCanvas: (key: string, canvas: { width: number; height: number }) => {
+        const tex = { tex: {}, w: canvas.width, h: canvas.height };
+        handheldTextures.set(key, tex);
+        return tex;
+    },
+    deleteTexture: (key: string) => {
+        handheldDeleted.push(key);
+        return handheldTextures.delete(key);
+    },
+} as unknown as GLRenderer;
+const handheldCache = new TextureCache(handheldGlr, {} as CacheIndex, () => canvas, {
+    itemIcon: 256,
+});
+for (let qty = 1; qty <= 400; qty++) handheldCache.getItemIconById(1517, qty);
+assert.equal(handheldTextures.size, 256, "handheld item icon cap is 256");
+assert.ok(handheldDeleted.length >= 144, "handheld evicted item textures are deleted from GL");
+
+const handheldRenderer = new ItemIconRenderer({} as any, {} as any, {} as any, undefined, {
+    itemSpriteCache: itemSpriteCacheLimit(true),
+}) as any;
+handheldRenderer.itemSpriteCache = new Map();
+for (let i = 0; i < 400; i++) {
+    handheldRenderer.cacheItemSprite(
+        BigInt(i),
+        { pixels: new Int32Array(0), isStackable: true },
+    );
+}
+assert.equal(
+    handheldRenderer.itemSpriteCache.size,
+    itemSpriteCacheLimit(true),
+    "handheld software item sprite cap is 256",
+);
+assert.ok(!handheldRenderer.itemSpriteCache.has(0n), "oldest handheld sprite is evicted");
+assert.ok(handheldRenderer.itemSpriteCache.has(399n), "newest handheld sprite is kept");
 
 console.log("item-icon-cache-cap: ok");

@@ -6,6 +6,7 @@ import { CacheSystem } from "../../../../rs/cache/CacheSystem";
 import { IndexType } from "../../../../rs/cache/IndexType";
 import { retryOnMissingGroup } from "../../../../rs/cache/js5/retryOnMissingGroup";
 import { ByteBuffer } from "../../../../rs/io/ByteBuffer";
+import { musicSynthMemoryLimits } from "../../../../common/utils/HandheldMemoryLimits";
 import {
     ensureSharedMusicWorklet,
     getMusicWorkletUnsupportedReason,
@@ -94,7 +95,8 @@ export class RealtimeMidiSynth {
 
     // Patch cache
     private patchCache = new Map<number, MusicPatch>();
-    private readonly MAX_PATCH_CACHE_SIZE = 50;
+    private readonly maxPatchCacheSize: number;
+    private readonly clearSamplesOnStop: boolean;
 
     // Visibility change listener to recover from tab throttling
     private visibilityListener: (() => void) | null = null;
@@ -132,9 +134,11 @@ export class RealtimeMidiSynth {
     private readonly LOOKAHEAD = 3.0;
     private readonly SCHEDULER_INTERVAL = 100; // Keep main-thread MIDI feed ahead of the worklet
 
-    constructor(cache: CacheSystem) {
+    constructor(cache: CacheSystem, limits = musicSynthMemoryLimits()) {
         this.cache = cache;
         this.soundCache = new SoundCache(cache);
+        this.maxPatchCacheSize = Math.max(1, limits.maxPatchCacheEntries | 0);
+        this.clearSamplesOnStop = limits.clearSamplesOnStop;
         this.channelBanks[9] = 128; // Channel 10 defaults to bank 1 (drums)
     }
 
@@ -385,6 +389,10 @@ class MusicWorkletProcessor extends AudioWorkletProcessor {
                 // B6: Reset global tick counters
                 this.globalTickCounter = 0;
                 this.globalSampleCounter = 0;
+                break;
+
+            case "clearSamples":
+                this.samples.clear();
                 break;
         }
     }
@@ -1580,10 +1588,10 @@ registerProcessor("music-worklet-processor", MusicWorkletProcessor);
             this.patchCache.set(patchId, patch);
 
             // Memory leak fix: evict oldest entries if cache too large
-            if (this.patchCache.size > this.MAX_PATCH_CACHE_SIZE) {
+            if (this.patchCache.size > this.maxPatchCacheSize) {
                 const keysToDelete = Array.from(this.patchCache.keys()).slice(
                     0,
-                    this.patchCache.size - this.MAX_PATCH_CACHE_SIZE,
+                    this.patchCache.size - this.maxPatchCacheSize,
                 );
                 for (const key of keysToDelete) {
                     this.patchCache.delete(key);
@@ -1796,6 +1804,12 @@ registerProcessor("music-worklet-processor", MusicWorkletProcessor);
         }
 
         this.workletNode?.port.postMessage({ type: "stopAll" });
+        if (this.clearSamplesOnStop) {
+            // Handheld cap: tracks share samples, but keeping every sample ever loaded in the
+            // worklet is unbounded across track changes. Stop already cleared the notes.
+            this.loadedSamples.clear();
+            this.workletNode?.port.postMessage({ type: "clearSamples" });
+        }
     }
 
     /**

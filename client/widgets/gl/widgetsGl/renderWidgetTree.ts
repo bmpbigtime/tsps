@@ -37,6 +37,8 @@ import {
     isClipValid,
 } from "../scissor";
 import { type SpriteMaskData, TextureCache } from "../texture-cache";
+import { storeModelRenderCacheEntry, touchModelRenderCache } from "../ModelRenderCache";
+import { modelTextureCacheLimits } from "../../../common/utils/HandheldMemoryLimits";
 import { ensureInput } from "../ui-input";
 import type { WidgetNode } from "../../../widgets/WidgetNode";
 import {
@@ -85,6 +87,7 @@ import { scrollingTextOffset } from "../../components/textOverflow";
 
 /** Textures for RuneLite world map point images, one per canvas, bounded. */
 const worldMapPointTextures = new CanvasTextureCache(64);
+const modelCacheLimits = modelTextureCacheLimits();
 
 export type { WidgetNode };
 type Widget = WidgetNode;
@@ -3535,6 +3538,11 @@ export function renderWidgetTreeGL(glr: GLRenderer, root: Widget, opts: GLRender
 
             if (cached) {
                 modelCacheHits++;
+                if (cacheKey) touchModelRenderCache(modelCache, cacheKey);
+                else if (lastAnimated) {
+                    animatedMemo.delete(w.uid);
+                    animatedMemo.set(w.uid, lastAnimated);
+                }
                 // PERF: Use cached texture + offsets, skip CPU model rendering entirely
                 const stretch = !!(w as any).stretchModel;
                 const modelScaleX =
@@ -3589,22 +3597,31 @@ export function renderWidgetTreeGL(glr: GLRenderer, root: Widget, opts: GLRender
                     // Animated/dynamic model widgets must update a stable GPU texture each frame.
                     // Using a varying cache key here would leak textures and prevent animation updates.
                     const texKey = cacheKey ? cacheKey : `wm:dyn:${w.uid}`;
-                    if (!cacheKey && !animatedKey) animatedMemo.delete(w.uid);
+                    if (!cacheKey && !animatedKey && animatedMemo.delete(w.uid)) {
+                        glr.deleteTexture(texKey);
+                    }
                     const tex = cacheKey
                         ? glr.createTextureFromCanvas(texKey, can)
                         : glr.updateTextureFromCanvas(texKey, can);
 
                     // Cache the result for static models
                     if (cacheKey) {
-                        modelCache.set(cacheKey, {
-                            tex,
-                            offsetX: res.offsetX | 0,
-                            offsetY: res.offsetY | 0,
-                            w: can.width,
-                            h: can.height,
-                        });
+                        storeModelRenderCacheEntry(
+                            modelCache,
+                            cacheKey,
+                            {
+                                tex,
+                                offsetX: res.offsetX | 0,
+                                offsetY: res.offsetY | 0,
+                                w: can.width,
+                                h: can.height,
+                            },
+                            glr,
+                            modelCacheLimits,
+                        );
                     }
                     if (animatedKey) {
+                        animatedMemo.delete(w.uid);
                         animatedMemo.set(w.uid, {
                             key: animatedKey,
                             tex,
@@ -3613,6 +3630,19 @@ export function renderWidgetTreeGL(glr: GLRenderer, root: Widget, opts: GLRender
                             w: can.width,
                             h: can.height,
                         });
+                        if (Number.isFinite(modelCacheLimits.maxEntries)) {
+                            while (
+                                animatedMemo.size > 1 &&
+                                animatedMemo.size > modelCacheLimits.maxEntries
+                            ) {
+                                const oldestUid = animatedMemo.keys().next().value as
+                                    | number
+                                    | undefined;
+                                if (oldestUid === undefined || oldestUid === w.uid) break;
+                                animatedMemo.delete(oldestUid);
+                                glr.deleteTexture(`wm:dyn:${oldestUid}`);
+                            }
+                        }
                     }
 
                     const stretch = !!(w as any).stretchModel;
