@@ -1,5 +1,6 @@
 import { CharactersPlugin } from "../../../game/plugins/characters/CharactersPlugin";
 import { AnimationSmoothingConfig } from "../../../game/plugins/animationsmoothing/AnimationSmoothingConfig";
+import { DiagnosticsPlugin } from "../../../game/plugins/diagnostics/DiagnosticsPlugin";
 import { PerformancePlugin } from "../../../game/performance/PerformancePlugin";
 import { GroundItemsConfig } from "../../../game/plugins/grounditems/GroundItemsConfig";
 import { InteractHighlightConfig } from "../../../game/plugins/interacthighlight/InteractHighlightConfig";
@@ -17,6 +18,7 @@ export const CORE_PLUGINS: ReadonlyArray<PluginClass> = [
     ConfigPlugin,
     CharactersPlugin,
     PerformancePlugin,
+    DiagnosticsPlugin,
 ];
 
 export { TooltipPlugin };

@@ -7,6 +7,8 @@ import { mat4, vec3 } from "gl-matrix";
 
 import { isMobileMode, isWebGPUSupported } from "../../common/utils/DeviceUtil";
 import { GameRenderer } from "../../game/GameRenderer";
+import { instrumentGpuDevice } from "../../game/diagnostics/GpuMemoryTracker";
+import { diagEnv, diagFlush, diagMark, diagPhase } from "../../game/diagnostics/mobileDiagnostics";
 import { getPerformancePolicy, webgpuSampleCount, type PerformancePolicy } from "../../game/performance/PerformancePolicy";
 import type {
     HitsplatEventPayload,
@@ -282,14 +284,33 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
         if (!adapter) {
             throw new Error("[webgpu] no adapter available");
         }
-        this.device = await adapter.requestDevice();
+        this.device = instrumentGpuDevice(await adapter.requestDevice());
+        diagEnv({
+            gpu: {
+                api: "webgpu",
+                adapterInfo: adapter.info ? { ...adapter.info } : undefined,
+                limits: {
+                    maxTextureDimension2D: this.device.limits.maxTextureDimension2D,
+                    maxTextureArrayLayers: this.device.limits.maxTextureArrayLayers,
+                    maxBufferSize: this.device.limits.maxBufferSize,
+                    maxBindGroups: this.device.limits.maxBindGroups,
+                },
+            },
+        });
+        diagMark("webgpu-init", "device ready", {
+            format: navigator.gpu.getPreferredCanvasFormat(),
+            adapter: adapter.info ? { ...adapter.info } : undefined,
+        }, "info");
         this.device.lost.then((info) => {
             // GPUDeviceLostInfo's fields are getters: logged as an object they print as {}.
+            diagMark("gpu-device-lost", `${info.reason}: ${info.message}`, { reason: info.reason }, "error");
+            diagFlush();
             console.error(`[webgpu] device lost (${info.reason}): ${info.message}`);
         });
         // WebGPU validation errors are reported asynchronously and do not throw; surface them
         // with the [webgpu] tag the smoke test scans for.
         this.device.onuncapturederror = (event) => {
+            diagMark("webgpu-error", event.error.message, {}, "error");
             console.error("[webgpu] uncaptured error", event.error.message);
         };
 
@@ -359,13 +380,23 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
 
     private async initWorldResources(): Promise<void> {
         if (this.world || !this.device || !this.osrsClient.loadedCache) return;
+        const worldPhase = diagPhase("webgpu-world-resources");
         try {
             this.world = await WorldResources.create(this.device, this.osrsClient, this.format);
             this.actors = new WebGPUActors(this);
             this.overlays = new WebGPUOverlays(this);
             await this.actors.init();
             await this.overlays.init();
+            worldPhase("world + actors + overlays ready");
         } catch (error) {
+            worldPhase("failed");
+            diagMark(
+                "webgpu-init-error",
+                error instanceof Error ? error.message : String(error),
+                { stack: error instanceof Error ? error.stack?.slice(0, 3000) : undefined },
+                "error",
+            );
+            diagFlush();
             console.error("[webgpu] world resources init failed", error);
         }
         // The world and actor pipelines compile off the GPU thread (./multisample.ts); the
@@ -377,7 +408,10 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
         // the draws build what is still missing themselves.
         const limit = new Promise<void>((resolve) => setTimeout(resolve, SCENE_PIPELINE_WAIT_MS));
         void Promise.race([scenePipelinesCompiled(), limit]).then(() => {
-            if (this.world === world) this.scenePipelinesReady = true;
+            if (this.world === world) {
+                this.scenePipelinesReady = true;
+                diagMark("webgpu-init", "scene pipelines ready", {}, "info");
+            }
         });
     }
 
@@ -995,6 +1029,14 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
         const width = this.canvas.width;
         const height = this.canvas.height;
         if (width < 1 || height < 1) return;
+        this.stats.width = width;
+        this.stats.height = height;
+        this.stats.sceneWidth = width;
+        this.stats.sceneHeight = height;
+        this.stats.visibleMaps = this.mapManager.visibleMaps.length;
+        this.stats.loadedMaps = this.mapManager.mapSquares.size;
+        this.stats.texturesLoaded = world?.loadedTextureIds.size ?? 0;
+        this.stats.texturesTotal = world?.textureCount ?? 0;
         if (!world) {
             this.ui?.update(time, deltaTime);
             return;
@@ -1124,7 +1166,11 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
         this.frameSnowActors?.players.clear();
         this.frameSnowActors?.npcs.clear();
         this.actors?.update(timeSec, actorShadow);
-        if (this.stats.frameCount % 60 === 0) {
+        this.stats.visibleMaps = this.mapManager.visibleMaps.length;
+        this.stats.loadedMaps = this.mapManager.mapSquares.size;
+        this.stats.texturesLoaded = world.loadedTextureIds.size;
+        this.stats.texturesTotal = world.textureCount;
+        if (this.stats.frameCount % 15 === 0) {
             let bytes = this.actors?.geometryGpuBytes ?? 0;
             for (const map of this.mapManager.mapSquares.values()) bytes += map.geometryGpuBytes;
             this.stats.geometryGpuBytes = bytes;
@@ -1184,6 +1230,8 @@ export class WebGPURenderer extends GameRenderer<WebGPUMapSquare> {
         const maxDimension = scale > 1 ? this.device.limits.maxTextureDimension2D : Infinity;
         const maxPixels = scale > 1 ? (isMobileMode ? 6_000_000 : 12_000_000) : Infinity;
         const { width: sceneWidth, height: sceneHeight } = resolveSceneRenderSize(width, height, scale, maxDimension, maxPixels);
+        this.stats.sceneWidth = sceneWidth;
+        this.stats.sceneHeight = sceneHeight;
         if (this.depthWidth !== sceneWidth || this.depthHeight !== sceneHeight) {
             this.ensureDepthTexture(sceneWidth, sceneHeight);
         }

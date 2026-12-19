@@ -26,6 +26,10 @@ import {
 import { GearTextureLoader } from "../custom/items/GearTextureLoader";
 import { subscribePluginMessages } from '../network/serverConnection/domain/pluginMessages';
 import { receiveActorVisual } from '../render/gfx/ActorVisuals';
+import { diagAllocation, diagEnv, diagFlush, diagMark, diagPhase, diagState } from "./diagnostics/mobileDiagnostics";
+import { gpuMemorySnapshot } from "./diagnostics/GpuMemoryTracker";
+import { wasmMemoryBytes } from "./diagnostics/MemoryAccounting";
+import type { DiagnosticResourceSnapshot } from "./diagnostics/DiagnosticsTypes";
 import { AGILITY_HELPER_HIGHLIGHT_OBSTACLES_ENABLED, HELPER_AGILITY_HIGHLIGHTED_COURSE } from "@runelite/api/gameval/VarbitID";
 import { retainedInventory, stopInventoryTransmit } from "./sync/InventoryStopTransmit";
 import { openClientUrl } from "../common/openUrl";
@@ -51,6 +55,7 @@ import {
     SIDE_JOURNAL_GROUP_ID,
 } from "../common/ui/sideJournal";
 import {
+    isHandheldDevice,
     isIos,
     isMobileChatKeyboardFocused,
     isMobileMode,
@@ -307,7 +312,7 @@ import { Js5RangeClient } from "../rs/cache/js5/Js5RangeClient";
 import { isJs5CoordinatorMessage } from "../rs/cache/js5/Js5Coordinator";
 import { PresenceBitset } from "../rs/cache/js5/PresenceBitset";
 import { SparseMemoryStore } from "../rs/cache/store/SparseMemoryStore";
-import { CacheList, LoadedCache, getSparsePersistence, startSparsePrefetch } from "./Caches";
+import { CacheList, LoadedCache, getPrefetchDiagnostics, getSparsePersistence, startSparsePrefetch } from "./Caches";
 import { Camera, CameraView, ProjectionType } from "./Camera";
 import {
     ClientState,
@@ -623,6 +628,7 @@ export class OsrsClient {
     private js5Coordinator?: BroadcastChannel;
     private js5SweepTimer?: ReturnType<typeof setInterval>;
     private unsubscribeDat2Chunks?: () => void;
+    private unsubscribeDat2Evicts?: () => void;
     loaderFactory!: CacheLoaderFactory;
     widgetManager!: WidgetManager;
     widgetSessionManager!: WidgetSessionManager;
@@ -1173,7 +1179,11 @@ export class OsrsClient {
     static readonly MAX_MINIMAP_URLS = 128;
     static readonly MAX_MINIMAP_URLS_MOBILE = 64;
     minimapImageUrls: Map<number, string> = new Map();
+    private minimapImageBytes: Map<number, number> = new Map();
+    private minimapImageDecodedBytes: Map<number, number> = new Map();
     private minimapImageAccess: Map<number, number> = new Map();
+    private firstMapLogged = false;
+    private readonly loadedMapMilestones = new Set<number>();
 
     cameraSpeed: number = 1;
     /** Ignore the server's camera shake (the Camera plugin's "Disable camera shake"). */
@@ -1421,6 +1431,9 @@ export class OsrsClient {
         rendererType: OsrsRendererType,
         cache?: LoadedCache,
     ) {
+        const ctorDone = diagPhase("client-constructor");
+        diagMark("client-constructor", "begin", { rendererType, cache: cache?.info.name }, "info");
+        diagEnv({ renderer: rendererType });
         ClientState.isWorldEntityTile = (tileX, tileY) =>
             this.worldViewManager.isWorldEntityTile(tileX, tileY);
         document.addEventListener(
@@ -1514,6 +1527,54 @@ export class OsrsClient {
                 // NPCs unlinked and invisible.
                 this.npcInstances.markMapPendingReload(mapId | 0);
                 this.npcInstances.scheduleFlush();
+                const loaded = mapManager.mapSquares.size;
+                const loadedMap = mapManager.getMap(mapX | 0, mapY | 0) as
+                    | { geometryGpuBytes?: number }
+                    | undefined;
+                const geoBytes = Number(loadedMap?.geometryGpuBytes) || 0;
+                if (geoBytes > 0) {
+                    let geoTotal = 0;
+                    for (const square of mapManager.mapSquares.values()) {
+                        geoTotal += Number((square as { geometryGpuBytes?: number }).geometryGpuBytes) || 0;
+                    }
+                    diagAllocation(
+                        "geo-alloc",
+                        geoBytes,
+                        `map ${mapX},${mapY} +${(geoBytes / 1_048_576).toFixed(1)}MB`,
+                        {
+                            mapX,
+                            mapY,
+                            bytes: geoBytes,
+                            geoMB: Math.round((geoTotal / 1_048_576) * 100) / 100,
+                            loadedMaps: loaded,
+                            visibleMaps: mapManager.visibleMapCount,
+                        },
+                        { immediateBytes: 2 * 1_048_576, immediateTotal: 4 * 1_048_576 },
+                    );
+                }
+                if (!this.firstMapLogged) {
+                    this.firstMapLogged = true;
+                    diagMark("first-map-loaded", `map square ${mapX},${mapY} loaded`, {
+                        mapX,
+                        mapY,
+                        loaded,
+                        visible: mapManager.visibleMapCount,
+                    }, "info");
+                    diagFlush();
+                }
+                if (
+                    (loaded === 1 || loaded === 5 || loaded === 10 || loaded === 25 || loaded === 50) &&
+                    !this.loadedMapMilestones.has(loaded)
+                ) {
+                    this.loadedMapMilestones.add(loaded);
+                    diagMark("map-milestone", `${loaded} map squares loaded`, {
+                        mapX,
+                        mapY,
+                        loaded,
+                        visible: mapManager.visibleMapCount,
+                    }, "info");
+                    diagFlush();
+                }
             };
             mapManager.onCurrentMapChanged = (_mapX, _mapY, _mapRadius) => {
                 this.applyMobileMapCacheBudget(_mapRadius | 0);
@@ -1578,6 +1639,8 @@ export class OsrsClient {
         if (cache) {
             this.initCache(cache);
         }
+        ctorDone(`renderer ${rendererType}`);
+        diagMark("client-constructor", "complete", {}, "info");
     }
 
     /** Visible cache type for an NPC examine, including transforms and custom type aliases. */
@@ -3147,6 +3210,11 @@ export class OsrsClient {
                     this.triggerInitialVarTransmitForGroup(payload.groupId);
                     // Mark widgets loaded for transmit processing optimization
                     markWidgetsLoaded();
+                    diagMark("widgets-opened", `root interface ${payload.groupId}`, {
+                        groupId: payload.groupId,
+                        transfers: transfers?.size ?? 0,
+                    }, "info");
+                    diagFlush();
 
                     // notification_display (660) is mounted into the toplevel
                     // "notifications" component (toplevel_*:notifications), and its visibility
@@ -6236,6 +6304,7 @@ export class OsrsClient {
                 }
             } catch {}
         }
+        diagMark("client-init", "default player ready", {}, "info");
     }
 
     // ========== Login Screen Methods ==========
@@ -6315,6 +6384,7 @@ export class OsrsClient {
     updateGameState(newState: GameState): void {
         const oldState = this.gameState;
         if (oldState === newState) return;
+        const transitionStarted = performance.now();
 
         if (shouldFadeOutLoginMusicForTransition(oldState, newState)) {
             this.cancelPendingLoginMusicStart();
@@ -6360,6 +6430,19 @@ export class OsrsClient {
         // Do the state machine transition FIRST
         // This ensures this.gameState returns the new state when callbacks fire
         this.stateMachine.transition(newState, true);
+        diagState(GameState[newState] ?? String(newState));
+        diagEnv({ loggedIn: newState === GameState.LOGGED_IN });
+        diagMark(
+            "game-state",
+            `${GameState[oldState] ?? oldState} -> ${GameState[newState] ?? newState}`,
+            {
+                from: GameState[oldState] ?? oldState,
+                to: GameState[newState] ?? newState,
+                ms: Math.round(performance.now() - transitionStarted),
+            },
+            "info",
+        );
+        diagFlush();
 
         if (newState === GameState.LOGIN_SCREEN) {
             if (!this.loginState.titleMusicDisabled) this.scheduleLoginMusicStart(100);
@@ -6394,6 +6477,13 @@ export class OsrsClient {
                 setTimeout(waitForIdle, 100);
                 return;
             }
+            diagMark("scene-ready", "first gameplay scene ready", {
+                frameCount: this.renderer.stats.frameCount,
+                fps: Math.round(this.renderer.stats.frameTimeFps),
+                maps: this.renderer.stats.visibleMaps,
+                loadedMaps: this.renderer.stats.loadedMaps,
+            }, "info");
+            diagFlush();
             startSparsePrefetch(this.loadedCache);
         };
         setTimeout(waitForIdle, 0);
@@ -7264,7 +7354,14 @@ export class OsrsClient {
         return url;
     }
 
-    setMinimapImageUrl(mapX: number, mapY: number, url: string | undefined, level: number = 0): void {
+    setMinimapImageUrl(
+        mapX: number,
+        mapY: number,
+        url: string | undefined,
+        level: number = 0,
+        encodedBytes?: number,
+        decodedBytes?: number,
+    ): void {
         const mapId = this.getMinimapImageKey(mapX, mapY, level);
         const old = this.minimapImageUrls.get(mapId);
         if (old) {
@@ -7272,9 +7369,17 @@ export class OsrsClient {
             this.minimapImageUrls.delete(mapId);
             this.minimapImageAccess.delete(mapId);
         }
+        this.minimapImageBytes.delete(mapId);
+        this.minimapImageDecodedBytes.delete(mapId);
         if (!url) return;
         this.minimapImageUrls.set(mapId, url);
         this.minimapImageAccess.set(mapId, performance.now());
+        if (encodedBytes !== undefined && Number.isFinite(encodedBytes) && encodedBytes > 0) {
+            this.minimapImageBytes.set(mapId, encodedBytes);
+        }
+        if (decodedBytes !== undefined && Number.isFinite(decodedBytes) && decodedBytes > 0) {
+            this.minimapImageDecodedBytes.set(mapId, decodedBytes);
+        }
         this.pruneMinimapImageUrls();
     }
 
@@ -7285,6 +7390,8 @@ export class OsrsClient {
         }
         this.minimapImageUrls.clear();
         this.minimapImageAccess.clear();
+        this.minimapImageBytes.clear();
+        this.minimapImageDecodedBytes.clear();
     }
 
     private releaseMinimapImageUrl(url: string): void {
@@ -7295,6 +7402,61 @@ export class OsrsClient {
             } catch {}
         }
         URL.revokeObjectURL(url);
+    }
+
+    /** Cheap resource counters for the once-per-second diagnostic sample. */
+    getDiagnosticResourceSnapshot(): DiagnosticResourceSnapshot {
+        let cacheSparseAllocatedBytes = 0;
+        let cacheFileBytes = 0;
+        const cache = this.loadedCache;
+        if (cache) {
+            if (cache.sparse?.dat2) cacheSparseAllocatedBytes += cache.sparse.dat2.allocatedBytes;
+            for (const data of cache.files.files.values()) cacheFileBytes += data.byteLength;
+        }
+        const mapTiles = this.worldMap?.worldMapImageTiles?.size ?? 0;
+        const mapBytes = this.worldMap?.worldMapImageBytes ?? 0;
+        let minimapBytes = 0;
+        for (const bytes of this.minimapImageBytes.values()) minimapBytes += bytes;
+        let minimapDecodedBytes = 0;
+        for (const bytes of this.minimapImageDecodedBytes.values()) minimapDecodedBytes += bytes;
+        const ui = this.renderer?.getUiDiagnosticResourceSnapshot?.() ?? {};
+        let imgCount = this.minimapImageUrls.size + mapTiles;
+        let imgDecBytes = mapBytes + minimapDecodedBytes;
+        try {
+            const stats = (this.renderer?.canvas as any)?.__textureCache?.getCacheStats?.();
+            if (stats) {
+                imgCount += (stats.urlImages ?? 0) + (stats.spriteCanvas ?? 0);
+                imgDecBytes += (stats.urlImageBytes ?? 0) + (stats.spriteCanvasBytes ?? 0);
+            }
+        } catch {}
+        const gpu = gpuMemorySnapshot();
+        const geometryBytes = Number(this.renderer?.stats?.geometryGpuBytes) || 0;
+        const js5 = this.js5?.getDiagnosticActivity?.();
+        const prefetch = getPrefetchDiagnostics();
+        return {
+            cacheSparseAllocatedBytes,
+            cacheFileBytes,
+            cacheBytes: cacheSparseAllocatedBytes + cacheFileBytes,
+            imgCount,
+            imgBytes: mapBytes + minimapBytes,
+            imgDecBytes,
+            uiLayers: ui.uiLayers,
+            uiBytes: ui.uiBytes,
+            audioBytes: (this.soundEffectSystem?.getAudioMemoryBytes?.() ?? 0) +
+                (this.musicSystem?.getAudioMemoryBytes?.() ?? 0),
+            wasmBytes: wasmMemoryBytes(),
+            gpuTexBytes: gpu.textureBytes,
+            gpuFbBytes: gpu.framebufferBytes,
+            gpuBufBytes: Math.max(0, gpu.bufferBytes - geometryBytes),
+            gpuStale: gpu.stale,
+            js5InFlight: js5 ? js5.active : 0,
+            js5Queued: js5 ? js5.pending : 0,
+            js5FetchedBytes: js5 ? js5.downloadedBytes : 0,
+            js5FetchedGroups: js5 ? js5.fetchedGroups : 0,
+            prefetchActive: prefetch.active,
+            prefetchRemainingBytes: prefetch.remainingBytes,
+            prefetchFetchedBytes: prefetch.fetchedBytes,
+        };
     }
 
     private pruneMinimapImageUrls(): void {
@@ -7314,10 +7476,19 @@ export class OsrsClient {
             }
             this.minimapImageUrls.delete(id);
             this.minimapImageAccess.delete(id);
+            this.minimapImageBytes.delete(id);
+            this.minimapImageDecodedBytes.delete(id);
         }
     }
 
     initCache(cache: LoadedCache): void {
+        diagMark("cache-init", "initCache begin", {
+            cache: cache.info.name,
+            revision: cache.info.revision,
+            sparse: !!cache.sparse,
+            type: cache.type,
+        }, "info");
+        diagEnv({ cache: `${cache.info.name} rev ${cache.info.revision}`, cacheType: cache.type });
         // Transition from DOWNLOADING to LOADING state
         if (this.gameState === GameState.DOWNLOADING) {
             this.updateGameState(GameState.LOADING);
@@ -7342,6 +7513,34 @@ export class OsrsClient {
             const store = this.cacheSystem.getStore();
             if (store instanceof SparseMemoryStore) {
                 const js5 = new Js5RangeClient(cache.sparse.dat2Url, store);
+                if (isHandheldDevice) {
+                    js5.onBatch((batch) => {
+                        const notable =
+                            batch.bytes >= 512 * 1024 ||
+                            batch.elapsedMs >= 250 ||
+                            batch.active >= 2 ||
+                            batch.pending >= 4;
+                        const message =
+                            `JS5 batch ${Math.max(1, Math.round(batch.bytes / 1024))}KB in ${batch.elapsedMs}ms` +
+                            ` (${batch.groups} groups, active ${batch.active}, pending ${batch.pending})`;
+                        diagMark(
+                            notable ? "js5-peak" : "js5-batch",
+                            message,
+                            {
+                                bytes: batch.bytes,
+                                mb: Math.round((batch.bytes / 1_048_576) * 100) / 100,
+                                groups: batch.groups,
+                                elapsedMs: batch.elapsedMs,
+                                active: batch.active,
+                                pending: batch.pending,
+                                downloadedMB: Math.round((batch.downloadedBytes / 1_048_576) * 100) / 100,
+                                fetchedGroups: batch.fetchedGroups,
+                            },
+                            "info",
+                        );
+                        if (notable) diagFlush();
+                    });
+                }
                 // Static widgets may have painted before their models/sprites arrived. Their
                 // offscreen layer otherwise stays cached with those assets missing.
                 js5.onFetched(() => this.widgetManager?.invalidateAll());
@@ -7370,9 +7569,10 @@ export class OsrsClient {
                 const persistence = getSparsePersistence(cache);
                 if (persistence) {
                     js5.readStored = (start, length) => persistence.read(start, length);
-                    js5.onFetched((byteOffset, bytes) =>
-                        persistence.queue(byteOffset, bytes.byteLength),
-                    );
+                    js5.onFetched((byteOffset, bytes) => {
+                        persistence.queue(byteOffset, bytes.byteLength);
+                        persistence.scheduleEviction();
+                    });
                     // Worker fetches land in the shared buffer without
                     // notifying us; sweep to persist them too.
                     this.js5SweepTimer = setInterval(() => persistence.sweep(presence), 5000);
@@ -7391,6 +7591,10 @@ export class OsrsClient {
         this.unsubscribeDat2Chunks?.();
         this.unsubscribeDat2Chunks = cache.sparse?.dat2.onChunk((index, chunk) =>
             this.workerPool.addCacheChunk(index, chunk));
+        this.unsubscribeDat2Evicts?.();
+        this.unsubscribeDat2Evicts = cache.sparse?.dat2.onEvict((index) => {
+            if (cache.sparse?.dat2.shared) this.workerPool.dropCacheChunk(index);
+        });
 
         // Initialize worker pool early - it needs cache files but not indices
         const paletteGamma = gammaFromScreenBrightness(loadScreenBrightness());
@@ -7416,12 +7620,18 @@ export class OsrsClient {
      * Each phase: set progress, force render, wait for next frame.
      */
     private async runPhasedLoading(cache: LoadedCache): Promise<void> {
+        const loadingDone = diagPhase("login-phased-loading");
+        const loadingStarted = performance.now();
         const showPhase = async (percent: number, text: string) => {
             this.loginState.loadingPercent = percent;
             this.loginState.loadingText = text;
             try {
                 this.renderer?.forceImmediateRender();
             } catch {}
+            diagMark("login-loading-phase", text, {
+                percent,
+                elapsedMs: Math.round(performance.now() - loadingStarted),
+            }, "info");
             await new Promise<void>((r) => setTimeout(r, 1));
         };
 
@@ -7735,11 +7945,19 @@ export class OsrsClient {
             this.loginState.loadingText = "";
             this.loginState.loginIndex = LoginIndex.WELCOME;
             this.updateGameState(GameState.LOGIN_SCREEN);
+            loadingDone(`total ${Math.round(performance.now() - loadingStarted)}ms`);
 
             // Auto-login if credentials provided via URL params
             this.tryAutoLogin();
         } catch (err) {
             console.error("[OsrsClient] Phased loading failed:", err);
+            diagMark(
+                "login-loading-error",
+                err instanceof Error ? err.message : String(err),
+                { stack: err instanceof Error ? err.stack?.slice(0, 4000) : undefined },
+                "error",
+            );
+            loadingDone("failed");
             this.loginState.loadingPercent = 100;
             this.loginState.loadingText = "";
             this.loginState.loginIndex = LoginIndex.WELCOME;
@@ -9042,6 +9260,8 @@ export class OsrsClient {
     }
 
     notifyRendererReady(): void {
+        diagMark("renderer-ready", "renderer notified ready", {}, "info");
+        diagFlush();
         this.npcInstances.notifyRendererReady();
     }
 
@@ -9129,6 +9349,8 @@ export class OsrsClient {
     }
 
     setRenderer(renderer: GameRenderer): void {
+        diagMark("renderer-switch", (renderer as { type?: string }).type ?? "renderer", {}, "info");
+        diagEnv({ renderer: (renderer as { type?: string }).type });
         this.renderer = renderer;
         this.applyDisplayDefaults();
         this.renderer.initCache();
@@ -9634,6 +9856,8 @@ export class OsrsClient {
      */
     dispose(): void {
         document.body.classList.remove("map-editor-launching");
+        diagMark("client-dispose", "OsrsClient dispose", {}, "info");
+        diagFlush();
         console.log("[OsrsClient] Disposing...");
         try {
             this.renderer?.stop();
@@ -9683,6 +9907,10 @@ export class OsrsClient {
             }
         }
         this.js5 = undefined;
+        this.unsubscribeDat2Chunks?.();
+        this.unsubscribeDat2Chunks = undefined;
+        this.unsubscribeDat2Evicts?.();
+        this.unsubscribeDat2Evicts = undefined;
 
         // Reset world state first (full reset on dispose)
         this.resetWorld(true);

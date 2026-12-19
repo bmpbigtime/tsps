@@ -26,6 +26,7 @@ import type { SdMapData } from "../render/loader/SdMapData";
 import type { SdMapLoaderInput } from "../render/loader/SdMapLoaderInput";
 import { resolveMapLoadingPadding } from "../render/RenderDistancePolicy";
 import type { HdCpuUsageLimit } from "./plugins/hd/HdConfig";
+import { diagAllocation, diagFlush, diagMark } from "./diagnostics/mobileDiagnostics";
 
 const HD_CPU_WORKER_RATIO: Readonly<Record<HdCpuUsageLimit, number>> = { MAX: 1, HIGH: 0.75, MEDIUM: 0.5, LOW: 0.25, MINIMAL: 0 };
 const HD_UNFOCUSED_DELAY_MS = 15_000;
@@ -122,7 +123,14 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
             const data = await this.osrsClient.workerPool.queueMinimap(source, level);
             const blob = data?.minimapBlobs[level];
             if (blob && this.minimapSources.get(mapId) === source) {
-                this.osrsClient.setMinimapImageUrl(mapX, mapY, URL.createObjectURL(blob), level);
+                this.osrsClient.setMinimapImageUrl(
+                    mapX,
+                    mapY,
+                    URL.createObjectURL(blob),
+                    level,
+                    blob.size,
+                    data?.minimapDecodedBytes?.[level],
+                );
             }
         } catch (error) {
             console.warn(`[minimap] floor ${level} load failed for ${mapX},${mapY}`, error);
@@ -272,11 +280,30 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
     /** Drops any cached roof visibility state so the next frame recomputes it. */
     invalidateRoofState(): void {}
 
+    getUiDiagnosticResourceSnapshot(): { uiLayers?: number; uiBytes?: number } {
+        return this.widgetsOverlay?.getDiagnosticResourceSnapshot?.() ?? {};
+    }
+
     constructor(public osrsClient: OsrsClient) {
         super();
+        this.diagnosticsMonitor.setResourceProbe(() => this.osrsClient.getDiagnosticResourceSnapshot());
         // Keep the number of queued map loads low to cap memory spikes
         this.mapManager = new MapManager(osrsClient.workerPool.size, this.queueLoadMap.bind(this));
         this.mapManager.mapRemovedListeners.add((map) => {
+            const bytes = Number((map as any).geometryGpuBytes) || 0;
+            diagAllocation(
+                "geo-free",
+                -bytes,
+                `map ${map.mapX},${map.mapY} -${(bytes / 1_048_576).toFixed(1)}MB`,
+                {
+                    mapX: map.mapX,
+                    mapY: map.mapY,
+                    bytes,
+                    geoMB: Math.round((bytes / 1_048_576) * 100) / 100,
+                    loadedMaps: this.mapManager.mapSquares.size,
+                },
+                { immediateBytes: 2 * 1_048_576, immediateTotal: 4 * 1_048_576 },
+            );
             this.minimapSources.delete(getMapSquareId(map.mapX, map.mapY));
             for (let level = 0; level < 4; level++) this.minimapRequests.delete(getMapPlaneId(map.mapX, map.mapY, level));
         });
@@ -903,6 +930,8 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
         this.osrsClient.npcEcs.setRenderFraction(1);
     }
 
+    private firstWorldFrameLogged = false;
+
     override onFrameEnd(): void {
         super.onFrameEnd();
 
@@ -911,5 +940,24 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
         this.osrsClient.inputManager.onFrameEnd();
         this.osrsClient.camera.onFrameEnd();
         this.osrsClient.clientPlugins.afterFrame(this.canvas);
+        if (!this.firstWorldFrameLogged && this.osrsClient.isLoggedIn()) {
+            this.firstWorldFrameLogged = true;
+            const stats = this.stats;
+            diagMark("first-world-frame", "logged-in frame rendered", {
+                frameCount: stats.frameCount,
+                maps: stats.visibleMaps,
+                loadedMaps: stats.loadedMaps,
+                w: stats.width,
+                h: stats.height,
+                sw: stats.sceneWidth,
+                sh: stats.sceneHeight,
+                geoMB: Math.round((stats.geometryGpuBytes / 1_048_576) * 100) / 100,
+                texLoaded: stats.texturesLoaded,
+                texTotal: stats.texturesTotal,
+                players: this.osrsClient.playerEcs.getActiveCount(),
+                npcs: this.osrsClient.npcEcs.getActiveCount(),
+            }, "info");
+            diagFlush();
+        }
     }
 }

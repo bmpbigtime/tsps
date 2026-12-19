@@ -1,4 +1,6 @@
 import { isIos, isSafari } from "../common/utils/DeviceUtil";
+import { diagMark, diagPhase } from "./diagnostics/mobileDiagnostics";
+import { resolveMobileCacheBudgetBytes } from "./performance/MobileCacheBudget";
 import { getPerformancePolicy } from "./performance/PerformancePolicy";
 import { getCacheBaseUrl, getCacheListUrl } from "../config/clientEnv";
 import { CacheFiles, ProgressListener } from "../rs/cache/CacheFiles";
@@ -67,15 +69,23 @@ export type CacheList = {
 };
 
 export async function fetchCacheList(): Promise<CacheList | undefined> {
-    const caches = await fetchCacheInfos();
-    const latest = getLatestCache(caches);
-    if (!latest) {
-        return undefined;
+    const done = diagPhase("cache-list");
+    try {
+        const caches = await fetchCacheInfos();
+        const latest = getLatestCache(caches);
+        if (!latest) {
+            done("no latest cache");
+            return undefined;
+        }
+        done(`${caches.length} caches, latest ${latest.name} rev ${latest.revision}`);
+        return {
+            caches,
+            latest,
+        };
+    } catch (error) {
+        done("failed");
+        throw error;
     }
-    return {
-        caches,
-        latest,
-    };
 }
 
 /**
@@ -105,6 +115,24 @@ export type LoadedCache = {
 const sparsePersistenceByCache = new WeakMap<LoadedCache, Js5Persistence>();
 const sparsePrefetchByCache = new WeakMap<LoadedCache, () => void>();
 
+export type PrefetchDiagnostics = {
+    active: boolean;
+    totalBytes: number;
+    remainingBytes: number;
+    fetchedBytes: number;
+};
+
+const prefetchDiagnostics: PrefetchDiagnostics = {
+    active: false,
+    totalBytes: 0,
+    remainingBytes: 0,
+    fetchedBytes: 0,
+};
+
+export function getPrefetchDiagnostics(): PrefetchDiagnostics {
+    return { ...prefetchDiagnostics };
+}
+
 export function getSparsePersistence(cache: LoadedCache): Js5Persistence | undefined {
     return sparsePersistenceByCache.get(cache);
 }
@@ -124,6 +152,7 @@ export async function loadCacheFiles(
     progressListener?: ProgressListener,
     extraIndexIds?: number[],
 ): Promise<LoadedCache> {
+    const done = diagPhase("cache-load");
     const cachePath = CACHE_PATH + info.name + "/";
 
     const xteasPromise = fetchXteas(cachePath + "keys.json", signal);
@@ -131,56 +160,62 @@ export async function loadCacheFiles(
     const cacheType = detectCacheType(info);
     // Use SharedArrayBuffer only when it's truly available and the context is isolated.
     const useSharedArrayBuffer = canUseSharedArrayBuffer();
-    let files: CacheFiles;
-    if (cacheType === "dat2") {
-        // Safari/WebKit can crash tab processes when writing huge dat2 blobs to CacheStorage.
-        // Keep downloading dat2, but skip persisting that one file on WebKit browsers for stability.
-        const skipDat2MainCacheWrite = shouldSkipDat2MainCacheWrite();
-        if (skipDat2MainCacheWrite) {
-            console.log(
-                "[storage] Safari/WebKit detected: skipping final dat2 cache write to avoid tab crashes; keeping resumable part cache",
+    try {
+        let files: CacheFiles;
+        if (cacheType === "dat2") {
+            // Safari/WebKit can crash tab processes when writing huge dat2 blobs to CacheStorage.
+            // Keep downloading dat2, but skip persisting that one file on WebKit browsers for stability.
+            const skipDat2MainCacheWrite = shouldSkipDat2MainCacheWrite();
+            if (skipDat2MainCacheWrite) {
+                console.log(
+                    "[storage] Safari/WebKit detected: skipping final dat2 cache write to avoid tab crashes; keeping resumable part cache",
+                );
+            }
+            const indicesToLoad = getRequiredIndexIds(info);
+            if (extraIndexIds && extraIndexIds.length) {
+                for (const id of extraIndexIds) if (!indicesToLoad.includes(id)) indicesToLoad.push(id);
+            }
+            files = await CacheFiles.fetchDat2(
+                cachePath,
+                info.name,
+                indicesToLoad,
+                useSharedArrayBuffer,
+                signal,
+                progressListener,
+                undefined,
+                skipDat2MainCacheWrite,
+            );
+        } else if (cacheType === "dat") {
+            files = await CacheFiles.fetchDat(
+                cachePath,
+                info.name,
+                useSharedArrayBuffer,
+                signal,
+                progressListener,
+            );
+        } else {
+            files = await CacheFiles.fetchLegacy(
+                cachePath,
+                info.name,
+                useSharedArrayBuffer,
+                signal,
+                progressListener,
             );
         }
-        const indicesToLoad = getRequiredIndexIds(info);
-        if (extraIndexIds && extraIndexIds.length) {
-            for (const id of extraIndexIds) if (!indicesToLoad.includes(id)) indicesToLoad.push(id);
-        }
-        files = await CacheFiles.fetchDat2(
-            cachePath,
-            info.name,
-            indicesToLoad,
-            useSharedArrayBuffer,
-            signal,
-            progressListener,
-            undefined,
-            skipDat2MainCacheWrite,
-        );
-    } else if (cacheType === "dat") {
-        files = await CacheFiles.fetchDat(
-            cachePath,
-            info.name,
-            useSharedArrayBuffer,
-            signal,
-            progressListener,
-        );
-    } else {
-        files = await CacheFiles.fetchLegacy(
-            cachePath,
-            info.name,
-            useSharedArrayBuffer,
-            signal,
-            progressListener,
-        );
+
+        const xteas = await xteasPromise;
+        done(`${cacheType} ${info.name} rev ${info.revision}, sab=${useSharedArrayBuffer}`);
+        return {
+            info,
+            type: cacheType,
+            files,
+            xteas,
+        };
+    } catch (error) {
+        diagMark("cache-load-error", error instanceof Error ? error.message : String(error), { type: cacheType }, "error");
+        done("failed");
+        throw error;
     }
-
-    const xteas = await xteasPromise;
-
-    return {
-        info,
-        type: cacheType,
-        files,
-        xteas,
-    };
 }
 
 /** Get the list of required index IDs for a cache */
@@ -306,21 +341,38 @@ export async function loadCacheFilesAuto(
     progressListener?: ProgressListener,
     extraIndexIds?: number[],
 ): Promise<LoadedCache> {
+    const done = diagPhase("cache-load-auto");
     const cacheType = detectCacheType(info);
     if (!isFullCacheForced() && cacheType === "dat2" && info.game === "oldschool") {
         try {
             const sparse = await loadCacheFilesSparse(info, signal, progressListener);
             if (sparse) {
+                done(`sparse ${info.name} rev ${info.revision}`);
                 return sparse;
             }
+            diagMark("cache-load", "sparse cache path declined; using full download", { cache: info.name }, "info");
         } catch (e) {
             if (signal?.aborted) {
+                done("aborted");
                 throw e;
             }
+            diagMark(
+                "cache-load",
+                `sparse failed, falling back to full: ${e instanceof Error ? e.message : String(e)}`,
+                {},
+                "warn",
+            );
             console.warn("[js5] Sparse cache load failed, falling back to full download:", e);
         }
     }
-    return loadCacheFiles(info, signal, progressListener, extraIndexIds);
+    try {
+        const loaded = await loadCacheFiles(info, signal, progressListener, extraIndexIds);
+        done(`full ${cacheType} ${info.name} rev ${info.revision}`);
+        return loaded;
+    } catch (error) {
+        done("failed");
+        throw error;
+    }
 }
 
 type SectorRun = { start: number; end: number };
@@ -437,35 +489,57 @@ export async function prefetchIndexRegions(
 
     const started = performance.now();
     let fetchedBytes = 0;
+    let plannedBytes = 0;
     for (const run of mergeSectorRuns(regions)) {
         for (let start = run.start; start < run.end; start += PREFETCH_CHUNK_SECTORS) {
-            if (signal?.aborted) {
-                return;
-            }
             const end = Math.min(start + PREFETCH_CHUNK_SECTORS, run.end);
-            // Already covered by a previous session or an on-demand fetch.
-            if (presence.hasSectors(start, end - start)) {
-                continue;
-            }
-            const startByte = start * Sector.SIZE;
-            const endByte = Math.min(end * Sector.SIZE, totalSize);
-            const delivered = await fetchRangeStreaming(
-                dat2Path,
-                startByte,
-                endByte,
-                dat2,
-                signal,
-                () => {},
-            );
-            // Mark only whole sectors actually delivered, as the eager path does.
-            const deliveredSectors =
-                startByte + delivered >= totalSize
-                    ? Math.ceil(delivered / Sector.SIZE)
-                    : Math.floor(delivered / Sector.SIZE);
-            presence.markSectors(start, deliveredSectors);
-            persistence.queue(startByte, deliveredSectors * Sector.SIZE);
-            fetchedBytes += delivered;
+            if (presence.hasSectors(start, end - start)) continue;
+            plannedBytes += Math.min(end * Sector.SIZE, totalSize) - start * Sector.SIZE;
         }
+    }
+    prefetchDiagnostics.active = plannedBytes > 0;
+    prefetchDiagnostics.totalBytes = plannedBytes;
+    prefetchDiagnostics.remainingBytes = plannedBytes;
+    prefetchDiagnostics.fetchedBytes = 0;
+    try {
+        for (const run of mergeSectorRuns(regions)) {
+            for (let start = run.start; start < run.end; start += PREFETCH_CHUNK_SECTORS) {
+                if (signal?.aborted) {
+                    return;
+                }
+                const end = Math.min(start + PREFETCH_CHUNK_SECTORS, run.end);
+                // Already covered by a previous session or an on-demand fetch.
+                if (presence.hasSectors(start, end - start)) {
+                    continue;
+                }
+                const startByte = start * Sector.SIZE;
+                const endByte = Math.min(end * Sector.SIZE, totalSize);
+                const delivered = await fetchRangeStreaming(
+                    dat2Path,
+                    startByte,
+                    endByte,
+                    dat2,
+                    signal,
+                    () => {},
+                );
+                // Mark only whole sectors actually delivered, as the eager path does.
+                const deliveredSectors =
+                    startByte + delivered >= totalSize
+                        ? Math.ceil(delivered / Sector.SIZE)
+                        : Math.floor(delivered / Sector.SIZE);
+                presence.markSectors(start, deliveredSectors);
+                persistence.queue(startByte, deliveredSectors * Sector.SIZE);
+                fetchedBytes += delivered;
+                prefetchDiagnostics.fetchedBytes += delivered;
+                prefetchDiagnostics.remainingBytes = Math.max(
+                    0,
+                    prefetchDiagnostics.remainingBytes - delivered,
+                );
+            }
+        }
+    } finally {
+        prefetchDiagnostics.active = false;
+        prefetchDiagnostics.remainingBytes = 0;
     }
     const seconds = (performance.now() - started) / 1000;
     console.log(
@@ -487,6 +561,9 @@ async function loadCacheFilesSparse(
     signal?: AbortSignal,
     progressListener?: ProgressListener,
 ): Promise<LoadedCache | undefined> {
+    const sparsePhase = diagPhase("cache-sparse");
+    const sparseStarted = performance.now();
+    const elapsedMs = () => Math.round(performance.now() - sparseStarted);
     const cachePath = CACHE_PATH + info.name + "/";
     const dat2Path = cachePath + CacheFiles.DAT2_FILE_NAME;
 
@@ -495,6 +572,7 @@ async function loadCacheFilesSparse(
     // Only presets with the full-cache budget do this: holding the whole dat2 in memory is past
     // a phone's or tablet's tab limit.
     if (getPerformancePolicy().cacheFullDat2 && await Js5Persistence.hasFullDat2(info.name, dat2Path)) {
+        sparsePhase("full dat2 persisted; using regular path");
         return undefined;
     }
 
@@ -515,6 +593,7 @@ async function loadCacheFilesSparse(
         signal,
     );
     if (!metaData) {
+        sparsePhase("no meta; falling back");
         return undefined;
     }
     const indexCount = Math.floor(metaData.byteLength / SectorCluster.SIZE);
@@ -552,8 +631,13 @@ async function loadCacheFilesSparse(
         console.warn(
             `[js5] Only ${idxDatas.size}/${indexIds.length} idx files loaded; using full download`,
         );
+        sparsePhase(`only ${idxDatas.size}/${indexIds.length} idx files; falling back`);
         return undefined;
     }
+    diagMark("cache-sparse", "indexes loaded", {
+        ms: elapsedMs(),
+        indexes: idxDatas.size,
+    }, "info");
 
     // dat2 size and identity — doubles as the Range-support probe.
     const probe = await fetch(dat2Path, { headers: { Range: "bytes=0-0" }, signal });
@@ -564,6 +648,7 @@ async function loadCacheFilesSparse(
         console.warn(
             `[js5] Server does not support Range requests (status ${probe.status}); using full download`,
         );
+        sparsePhase(`range unsupported (${probe.status}); falling back`);
         return undefined;
     }
     let probeRange;
@@ -576,6 +661,7 @@ async function loadCacheFilesSparse(
     }
     const totalSize = probeRange.total ?? 0;
     if (!Number.isFinite(totalSize) || totalSize <= 0) {
+        sparsePhase("invalid dat2 size; falling back");
         return undefined;
     }
     const dat2Version =
@@ -594,7 +680,11 @@ async function loadCacheFilesSparse(
     }
     const cacheFiles = new CacheFiles(files);
     const store = SparseMemoryStore.fromSparseFiles(cacheFiles, presence, dat2);
-    const persistence = new Js5Persistence(info.name, dat2Path, dat2);
+    const persistence = new Js5Persistence(info.name, dat2Path, dat2, presence);
+    const mobileCacheBudgetBytes = resolveMobileCacheBudgetBytes();
+    if (mobileCacheBudgetBytes !== undefined) {
+        persistence.setMemoryBudget(mobileCacheBudgetBytes);
+    }
 
     // Persisted ranges only apply to the exact dat2 they were fetched from; a
     // repacked/updated file relocates groups, so stale ranges must be dropped.
@@ -611,6 +701,12 @@ async function loadCacheFilesSparse(
     const restored = getPerformancePolicy().cacheRestore
         ? await persistence.restore((offset, bytes) => store.applyRange(offset, bytes))
         : 0;
+    diagMark("cache-sparse", "range probe + restore", {
+        ms: elapsedMs(),
+        totalMb: Math.round((totalSize / 1048576) * 10) / 10,
+        restoredMb: Math.round((restored / 1048576) * 10) / 10,
+        restoreEnabled: getPerformancePolicy().cacheRestore,
+    }, "info");
 
     // Eager regions: reference tables (idx255 meta region) + every
     // non-deferred index. Deferred indices only need their reference tables.
@@ -673,6 +769,12 @@ async function loadCacheFilesSparse(
                 : Math.floor(delivered / Sector.SIZE);
         presence.markSectors(run.start, deliveredSectors);
         persistence.queue(startByte, deliveredSectors * Sector.SIZE);
+        if (mobileCacheBudgetBytes !== undefined && dat2.allocatedBytes > mobileCacheBudgetBytes) {
+            // Persist and evict before fetching the next eager region so a small experiment cap
+            // can apply during startup too (including ranges read back from storage).
+            await persistence.flush();
+            persistence.evictNow();
+        }
         if (delivered < endByte - startByte) {
             throw new Error(
                 `Truncated range response for ${dat2Path}: got ${delivered} of ${endByte - startByte} bytes`,
@@ -732,6 +834,9 @@ async function loadCacheFilesSparse(
         `[js5] Sparse cache ready: downloaded ${(fetchedBytes / 1048576).toFixed(1)}MB eager, ` +
             `restored ${(restored / 1048576).toFixed(1)}MB persisted, ` +
             `deferring ${Array.from(deferred).join(",")} (${(totalSize / 1048576).toFixed(0)}MB total)`,
+    );
+    sparsePhase(
+        `eager ${(fetchedBytes / 1048576).toFixed(1)}MB, restored ${(restored / 1048576).toFixed(1)}MB, total ${(totalSize / 1048576).toFixed(0)}MB`,
     );
     return loaded;
 }

@@ -100,6 +100,9 @@ import {
 } from "../../../common/utils/DeviceUtil";
 import { clamp } from "../../../common/utils/MathUtil";
 import { ClientState } from "../../../game/ClientState";
+import { recordGpuInfo } from "../../../game/diagnostics/DiagnosticsCapture";
+import { instrumentPicoApp } from "../../../game/diagnostics/GpuMemoryTracker";
+import { diagMark, diagPhase, getDiagnosticsStore } from "../../../game/diagnostics/mobileDiagnostics";
 import { GameRenderer } from "../../../game/GameRenderer";
 import type { HitsplatEventPayload } from "../../../game/GameRenderer";
 import { OsrsRendererType, WEBGL } from "../../../game/GameRenderers";
@@ -210,10 +213,17 @@ export async function init(host: WebGLOsrsRendererHost, ): Promise<void> {
         // depth is tested only in the offscreen scene target, and canvas MSAA would smooth
         // nothing the UI does not already draw at native size. Both cost memory/fill rate.
         host.app = PicoGL.createApp(host.canvas, { antialias: false, depth: false });
+        instrumentPicoApp(host.app);
         // Ensure app dimensions are initialized from canvas
         (host.app as any).width = host.canvas.width;
         (host.app as any).height = host.canvas.height;
         host.gl = host.app.gl as WebGL2RenderingContext;
+        const glStore = getDiagnosticsStore();
+        if (glStore) recordGpuInfo(glStore, host.gl);
+        diagMark("webgl-init", "GL context ready", {
+            canvas: `${host.canvas.width}x${host.canvas.height}`,
+            maxTextureSize: host.gl.getParameter(host.gl.MAX_TEXTURE_SIZE),
+        }, "info");
 
         // Initialize widget manager with the active UI layout space.
         if (host.osrsClient.widgetManager) {
@@ -243,6 +253,7 @@ export async function init(host: WebGLOsrsRendererHost, ): Promise<void> {
         host.drawBackend?.dispose();
         host.drawBackend = createDrawBackend(host.hasMultiDraw);
         host.drawBackend.init(host.app, host.gl);
+        diagMark("webgl-init", "draw backend ready", { multiDraw: host.hasMultiDraw, safari: isSafari }, "info");
 
         if (!ext) {
             console.warn(
@@ -295,15 +306,19 @@ export async function init(host: WebGLOsrsRendererHost, ): Promise<void> {
         ]);
 
         host.initFramebuffers();
+        const texturesPhase = diagPhase("renderer-textures");
         await host.initWaterTextures();
 
         host.initTextures();
+        texturesPhase();
 
         console.log("Renderer init");
 
         // Build player geometry once (uses current cache + textures)
         try {
+            const playerPhase = diagPhase("renderer-player-geometry");
             await host.playerRenderer.initGeometry();
+            playerPhase();
         } catch (e) {
             console.warn("Failed to init player geometry", e);
         }

@@ -4,6 +4,17 @@ import { validatePartialContentResponse } from "./HttpRange";
 
 export type RangeFetchedListener = (byteOffset: number, bytes: Uint8Array) => void;
 
+export type RangeBatchReport = {
+    byteOffset: number;
+    bytes: number;
+    groups: number;
+    elapsedMs: number;
+    active: number;
+    pending: number;
+    downloadedBytes: number;
+    fetchedGroups: number;
+};
+
 type PendingGroup = {
     span: GroupSpan;
     urgent: boolean;
@@ -37,11 +48,27 @@ export class Js5RangeClient {
 
     private readonly pending = new Map<string, PendingGroup>();
     private readonly fetchedListeners: RangeFetchedListener[] = [];
+    private readonly batchListeners = new Set<(report: RangeBatchReport) => void>();
     private activeFetches = 0;
     private downloadedBytes = 0;
+    private fetchedGroups = 0;
 
     getProgress(): { pending: number; active: number; downloadedBytes: number } {
         return { pending: this.pending.size, active: this.activeFetches, downloadedBytes: this.downloadedBytes };
+    }
+
+    getDiagnosticActivity(): {
+        pending: number;
+        active: number;
+        downloadedBytes: number;
+        fetchedGroups: number;
+    } {
+        return {
+            pending: this.pending.size,
+            active: this.activeFetches,
+            downloadedBytes: this.downloadedBytes,
+            fetchedGroups: this.fetchedGroups,
+        };
     }
     private readonly inFlightRanges: Array<{ start: number; end: number }> = [];
     private scheduled = false;
@@ -63,6 +90,13 @@ export class Js5RangeClient {
 
     onFetched(listener: RangeFetchedListener): void {
         this.fetchedListeners.push(listener);
+    }
+
+    onBatch(listener: (report: RangeBatchReport) => void): () => void {
+        this.batchListeners.add(listener);
+        return () => {
+            this.batchListeners.delete(listener);
+        };
     }
 
     /** Resolves once the group's data is available locally. */
@@ -220,6 +254,21 @@ export class Js5RangeClient {
             for (const group of batch.groups) {
                 this.finishGroup(group);
             }
+            const report: RangeBatchReport = {
+                byteOffset: batch.start,
+                bytes: bytes.byteLength,
+                groups: batch.groups.length,
+                elapsedMs: Math.round(performance.now() - startedAt),
+                active: this.activeFetches,
+                pending: this.pending.size,
+                downloadedBytes: this.downloadedBytes,
+                fetchedGroups: this.fetchedGroups,
+            };
+            for (const listener of this.batchListeners) {
+                try {
+                    listener(report);
+                } catch {}
+            }
         } catch (e) {
             for (const group of batch.groups) {
                 this.pending.delete(groupKey(group.span));
@@ -256,6 +305,7 @@ export class Js5RangeClient {
             return;
         }
         this.pending.delete(key);
+        this.fetchedGroups++;
         group.resolve();
     }
 
@@ -315,6 +365,7 @@ export class Js5RangeClient {
             }
             this.store.setOverride(span.indexId, span.archiveId, data);
             this.pending.delete(key);
+            this.fetchedGroups++;
             group.resolve();
         } catch (e) {
             this.pending.delete(key);
