@@ -7,6 +7,7 @@ import { MapManager } from "../MapManager";
 import { setMapSquareCacheLimit } from "../worker/MapSquareCache";
 import { setSceneChunkCacheLimits } from "../../render/loader/SceneChunkCache";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
+import { resetMobileAdaptiveQuality } from "../../render/render/MobileAdaptiveQuality";
 import {
     clearAutoProbeCache,
     getPerformancePolicy,
@@ -77,6 +78,8 @@ export class PerformancePlugin extends Plugin {
             // Selecting Auto is the user's "re-detect" action: do not reuse an older probe tier.
             clearAutoProbeCache();
         }
+        // A new preset/override starts from the full scene scale before adapting again.
+        resetMobileAdaptiveQuality();
         refreshPerformancePolicy();
         applyPolicyToClient(this.client, getPerformancePolicy());
     }

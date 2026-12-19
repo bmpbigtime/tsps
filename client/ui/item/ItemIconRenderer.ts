@@ -1,4 +1,5 @@
 import { COSINE, SINE } from "../../rs/MathConstants";
+import { itemSpriteCacheLimit } from "../../common/utils/HandheldMemoryLimits";
 import { CustomItemRegistry } from "../../custom/items/CustomItemRegistry";
 import { CustomModelRegistry } from "../../custom/items/CustomModelRegistry";
 import { getDefinitionArchiveKey } from "../../custom/archives/ArchivedDefinitionStore";
@@ -32,7 +33,7 @@ export class ItemIconRenderer {
     private contentKey = "";
     private static readonly OSRS_SPRITE_W = 36;
     private static readonly OSRS_SPRITE_H = 32;
-    private static readonly ITEM_SPRITE_CACHE_MAX = 2048;
+    private readonly itemSpriteCacheMax: number;
 
     private objModel: ObjModelLoader;
     private objLoader: ObjTypeLoader;
@@ -52,11 +53,13 @@ export class ItemIconRenderer {
         modelLoader: ModelLoader,
         textureLoader: TextureLoader,
         cacheSystem?: CacheSystem,
+        limits?: { itemSpriteCache?: number },
     ) {
         this.objLoader = objLoader;
         this.objModel = new ObjModelLoader(objLoader, modelLoader, textureLoader);
         this.textureLoader = textureLoader;
         this.cacheSystem = cacheSystem;
+        this.itemSpriteCacheMax = Math.max(1, limits?.itemSpriteCache ?? itemSpriteCacheLimit());
     }
 
     // Note: generic model → canvas rendering has moved into src/ui/model/Model2DRenderer.ts
@@ -355,7 +358,8 @@ export class ItemIconRenderer {
         const cache = this.itemSpriteCache;
         cache.delete(key);
         cache.set(key, entry);
-        if (cache.size > ItemIconRenderer.ITEM_SPRITE_CACHE_MAX) {
+        const limit = this.itemSpriteCacheMax ?? itemSpriteCacheLimit();
+        if (cache.size > limit) {
             cache.delete(cache.keys().next().value as bigint);
         }
     }

@@ -3,6 +3,7 @@ import type { FontHandle, FontMetrics, Graphics2D } from "@runelite/awt/Graphics
 import { Rectangle, type Shape, shapePoints } from "@runelite/awt/Shapes";
 import { drawTextGL } from "../../../../widgets/components/TextRenderer";
 import type { WidgetOverlayDrawContext } from "../../../../game/plugins/ClientPluginManager";
+import { overlayCanvasTextureLimit } from "../../../../common/utils/HandheldMemoryLimits";
 import { CanvasTextureCache } from "./CanvasTextureCache";
 import { boldFont, overlayFont, type OverlayFont, type OverlayFontSlot } from "./OverlayFonts";
 
@@ -21,7 +22,7 @@ export type DrawnRect = { x: number; y: number; w: number; h: number };
 export type GraphicsFrame = { x: number; y: number; scaleX: number; scaleY: number };
 
 /** Textures for the canvases overlays draw, bounded and shared by every GLGraphics2D. */
-const textures = new CanvasTextureCache(256);
+const textures = new CanvasTextureCache(overlayCanvasTextureLimit());
 
 /**
  * java.awt.Graphics2D over the client's GL overlay context. Fonts are the overlay font slots

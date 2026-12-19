@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 
-import { shouldFreezeViewportForVirtualKeyboard } from "../common/utils/DeviceUtil";
+import {
+    isHandheldDevice,
+    shouldFreezeViewportForVirtualKeyboard,
+} from "../common/utils/DeviceUtil";
 
 function readViewportCssSize(): { width: number; height: number } {
     if (typeof window === "undefined") {
@@ -29,6 +32,7 @@ export function useViewportCssVars(): void {
 
         const root = document.documentElement;
         let rafId: number | undefined;
+        let debounceId: ReturnType<typeof setTimeout> | undefined;
         let lastApplied: { width: number; height: number } | undefined;
 
         const applyViewportMetrics = () => {
@@ -45,7 +49,7 @@ export function useViewportCssVars(): void {
             root.style.setProperty("--app-vh", `${height}px`);
         };
 
-        const scheduleApply = () => {
+        const runApply = () => {
             if (rafId !== undefined) {
                 cancelAnimationFrame(rafId);
             }
@@ -55,29 +59,56 @@ export function useViewportCssVars(): void {
             });
         };
 
-        scheduleApply();
+        const scheduleApply = (immediate: boolean = false) => {
+            if (!isHandheldDevice || immediate) {
+                if (debounceId !== undefined) {
+                    clearTimeout(debounceId);
+                    debounceId = undefined;
+                }
+                runApply();
+                return;
+            }
+            // iOS rotates/settles the visual viewport over several updates. Applying each
+            // intermediate width resizes the canvas and widget layers repeatedly.
+            if (debounceId !== undefined) clearTimeout(debounceId);
+            debounceId = setTimeout(() => {
+                debounceId = undefined;
+                runApply();
+            }, 120);
+        };
+        const onViewportEvent = () => scheduleApply(false);
+        const onVisibilityChange = () => {
+            if (document.visibilityState === "visible" || !document.hidden) {
+                scheduleApply(!isHandheldDevice);
+            }
+        };
 
-        window.addEventListener("resize", scheduleApply);
-        window.addEventListener("orientationchange", scheduleApply);
-        window.addEventListener("pageshow", scheduleApply);
-        document.addEventListener("visibilitychange", scheduleApply);
+        scheduleApply(true);
+
+        window.addEventListener("resize", onViewportEvent);
+        window.addEventListener("orientationchange", onViewportEvent);
+        window.addEventListener("pageshow", onViewportEvent);
+        document.addEventListener("visibilitychange", onVisibilityChange);
         // Re-evaluate when focus leaves an editable element (keyboard closing).
-        document.addEventListener("focusout", scheduleApply);
+        document.addEventListener("focusout", onViewportEvent);
 
         const viewport = window.visualViewport;
-        viewport?.addEventListener("resize", scheduleApply);
-        viewport?.addEventListener("scroll", scheduleApply);
+        viewport?.addEventListener("resize", onViewportEvent);
+        viewport?.addEventListener("scroll", onViewportEvent);
 
         return () => {
-            window.removeEventListener("resize", scheduleApply);
-            window.removeEventListener("orientationchange", scheduleApply);
-            window.removeEventListener("pageshow", scheduleApply);
-            document.removeEventListener("visibilitychange", scheduleApply);
-            document.removeEventListener("focusout", scheduleApply);
-            viewport?.removeEventListener("resize", scheduleApply);
-            viewport?.removeEventListener("scroll", scheduleApply);
+            window.removeEventListener("resize", onViewportEvent);
+            window.removeEventListener("orientationchange", onViewportEvent);
+            window.removeEventListener("pageshow", onViewportEvent);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            document.removeEventListener("focusout", onViewportEvent);
+            viewport?.removeEventListener("resize", onViewportEvent);
+            viewport?.removeEventListener("scroll", onViewportEvent);
             if (rafId !== undefined) {
                 cancelAnimationFrame(rafId);
+            }
+            if (debounceId !== undefined) {
+                clearTimeout(debounceId);
             }
             root.style.removeProperty("--app-vw");
             root.style.removeProperty("--app-vh");

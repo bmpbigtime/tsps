@@ -1,5 +1,24 @@
-import { getCanvasCssSize } from "../../common/utils/DeviceUtil";
+import { getCanvasCssSize, isHandheldDevice } from "../../common/utils/DeviceUtil";
+import { recordMobileFrameTime } from "../../render/render/MobileAdaptiveQuality";
 import { RenderStats } from "./RenderStats";
+
+function isDocumentHidden(): boolean {
+    try {
+        if (typeof document === "undefined") return false;
+        const doc = document as Document & {
+            webkitHidden?: boolean;
+            webkitVisibilityState?: DocumentVisibilityState;
+        };
+        return !!(
+            doc.hidden ||
+            doc.webkitHidden === true ||
+            doc.visibilityState === "hidden" ||
+            doc.webkitVisibilityState === "hidden"
+        );
+    } catch {
+        return false;
+    }
+}
 
 function isResizeDebug(): boolean {
     try {
@@ -48,9 +67,12 @@ export abstract class Renderer {
     stats: RenderStats = new RenderStats();
 
     private _resizeObs?: ResizeObserver;
+    private _resizeDebounceId?: ReturnType<typeof setTimeout>;
     private _timeoutId?: ReturnType<typeof setTimeout>;
     private _initPromise?: Promise<void>;
     private _useTimeout: boolean = false;
+    private _pausedForVisibility: boolean = false;
+    private _pendingResizeWhileHidden: boolean = false;
     private _framePacingDebtMs: number = 0;
 
     constructor() {
@@ -72,9 +94,23 @@ export abstract class Renderer {
         if (this.running) return;
         this.running = true;
         this._framePacingDebtMs = 0;
-        this._updateVisibilityMode();
-        this._scheduleNextFrame();
-        if (this.runInBackground) {
+        if (isHandheldDevice) {
+            // A phone in the background is usually suspended by the OS anyway. Running a
+            // timeout-paced render loop there only produces throttled one-frame-per-second
+            // stalls, huge resume frame gaps and battery drain.
+            this._useTimeout = false;
+            this._pausedForVisibility = isDocumentHidden();
+            if (this._pausedForVisibility) {
+                this.onVisibilityPause();
+            } else {
+                this._scheduleNextFrame();
+            }
+        } else {
+            this._pausedForVisibility = false;
+            this._updateVisibilityMode();
+            this._scheduleNextFrame();
+        }
+        if (this.runInBackground || isHandheldDevice) {
             document.addEventListener("visibilitychange", this._onVisibilityChange);
         }
     }
@@ -82,6 +118,8 @@ export abstract class Renderer {
     stop() {
         this.running = false;
         this._framePacingDebtMs = 0;
+        this._pausedForVisibility = false;
+        this._pendingResizeWhileHidden = false;
         document.removeEventListener("visibilitychange", this._onVisibilityChange);
         if (this.animationId !== undefined) {
             cancelAnimationFrame(this.animationId);
@@ -90,6 +128,10 @@ export abstract class Renderer {
         if (this._timeoutId !== undefined) {
             clearTimeout(this._timeoutId);
             this._timeoutId = undefined;
+        }
+        if (this._resizeDebounceId !== undefined) {
+            clearTimeout(this._resizeDebounceId);
+            this._resizeDebounceId = undefined;
         }
         this.cleanUp();
         // Disconnect observer if attached
@@ -100,7 +142,44 @@ export abstract class Renderer {
     }
 
     private _onVisibilityChange = () => {
-        if (!this.running || !this.runInBackground) return;
+        if (!this.running) return;
+        if (isHandheldDevice) {
+            const hidden = isDocumentHidden();
+            if (hidden) {
+                if (this._pausedForVisibility) return;
+                this._pausedForVisibility = true;
+                this._useTimeout = false;
+                this._framePacingDebtMs = 0;
+                if (this.animationId !== undefined) {
+                    cancelAnimationFrame(this.animationId);
+                    this.animationId = undefined;
+                }
+                if (this._timeoutId !== undefined) {
+                    clearTimeout(this._timeoutId);
+                    this._timeoutId = undefined;
+                }
+                this.stats.resetFrameTiming(performance.now());
+                this.onVisibilityPause();
+                return;
+            }
+            if (this._pausedForVisibility) {
+                this._pausedForVisibility = false;
+                this._useTimeout = false;
+                this._framePacingDebtMs = 0;
+                // Do not charge the time spent backgrounded to the first foreground frame.
+                this.stats.resetFrameTiming(performance.now());
+                if (this._pendingResizeWhileHidden) {
+                    this._pendingResizeWhileHidden = false;
+                    this.forceResize();
+                }
+                this.onVisibilityResume();
+                if (this.animationId === undefined && this._timeoutId === undefined) {
+                    this._scheduleNextFrame();
+                }
+            }
+            return;
+        }
+        if (!this.runInBackground) return;
         const wasTimeout = this._useTimeout;
         this._updateVisibilityMode();
         // If switching from timeout to RAF, cancel timeout and start RAF
@@ -125,6 +204,10 @@ export abstract class Renderer {
         this._useTimeout = this.runInBackground && document.hidden;
     }
 
+    /** Lifecycle hooks for renderers that pause work with the page (handhelds only). */
+    protected onVisibilityPause(): void {}
+    protected onVisibilityResume(): void {}
+
     private _recordSchedulerCallback(
         time: DOMHighResTimeStamp,
         viaTimeout: boolean,
@@ -142,7 +225,7 @@ export abstract class Renderer {
     }
 
     private _scheduleNextFrame() {
-        if (!this.running) return;
+        if (!this.running || this._pausedForVisibility) return;
         const fpsLimit = this.getEffectiveFpsLimit();
         if (this._useTimeout) {
             const targetMs = fpsLimit > 0 ? 1000 / fpsLimit : 16;
@@ -183,7 +266,7 @@ export abstract class Renderer {
 
     frameCallback = (time: DOMHighResTimeStamp) => {
         try {
-            if (this.shouldSkipFrame(time)) {
+            if (this._pausedForVisibility || this.shouldSkipFrame(time)) {
                 return;
             }
 
@@ -226,6 +309,10 @@ export abstract class Renderer {
 
             this.renderFrame(time, deltaTime, resized);
 
+            if (isHandheldDevice) {
+                recordMobileFrameTime(this.stats.frameTime, fpsLimit);
+            }
+
             this.onFrameEnd();
         } finally {
             if (this.running) {
@@ -262,7 +349,7 @@ export abstract class Renderer {
      * Used for loading screen progress updates.
      */
     forceImmediateRender(): void {
-        if (!this.running) return;
+        if (!this.running || this._pausedForVisibility) return;
         const time = performance.now();
         this._framePacingDebtMs = 0;
         const resized = resizeCanvas(this);
@@ -280,6 +367,10 @@ export abstract class Renderer {
     runInBackground: boolean = true;
 
     protected shouldSkipFrame(time: DOMHighResTimeStamp): boolean {
+        if (isHandheldDevice && isDocumentHidden()) {
+            this.stats.lastFrameTime = time;
+            return true;
+        }
         // Allow background rendering when runInBackground is enabled
         if (this.runInBackground) {
             return false;
@@ -311,7 +402,26 @@ export abstract class Renderer {
     attachResizeObserver(): void {
         if (this._resizeObs) return;
         try {
-            this._resizeObs = new ResizeObserver(() => this.forceResize());
+            this._resizeObs = new ResizeObserver(() => {
+                if (!isHandheldDevice) {
+                    this.forceResize();
+                    return;
+                }
+                // iOS settles a rotation/standalone viewport over several frames. Coalesce
+                // those into one backing-store allocation instead of resizing the whole
+                // scene and UI stack repeatedly mid-transition.
+                if (this._resizeDebounceId !== undefined) {
+                    clearTimeout(this._resizeDebounceId);
+                }
+                this._resizeDebounceId = setTimeout(() => {
+                    this._resizeDebounceId = undefined;
+                    if (this._pausedForVisibility) {
+                        this._pendingResizeWhileHidden = true;
+                        return;
+                    }
+                    this.forceResize();
+                }, 80);
+            });
             this._resizeObs.observe(this.canvas);
         } catch {
             // Older browsers: no-op; RAF path will still resize

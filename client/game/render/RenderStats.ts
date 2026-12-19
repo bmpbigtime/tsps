@@ -87,6 +87,26 @@ export class RenderStats {
         this.pendingLimiterSkipDebtMs += Math.max(0, skipDebtMs);
     }
 
+    /**
+     * Reset timing baselines after a visibility pause so the time spent backgrounded is not
+     * reported as a frame stall and the first foreground frame has no simulated catch-up.
+     */
+    resetFrameTiming(time: DOMHighResTimeStamp): void {
+        this.lastFrameTime = time;
+        this.lastCallbackTime = time;
+        this.callbackDeltaMs = 0;
+        this.frameBudgetMs = 0;
+        this.frameTime = 0;
+        this.frameTimeFps = 0;
+        this.fpsFrameCount = 0;
+        this.fpsAccumulatedTime = 0;
+        this.fpsLastUpdate = time;
+        this.pendingLimiterSkippedCallbacks = 0;
+        this.pendingLimiterSkipDebtMs = 0;
+        this.limiterSkippedCallbacks = 0;
+        this.limiterSkipDebtMs = 0;
+    }
+
     getDeltaTime(time: DOMHighResTimeStamp): number {
         return time - (this.lastFrameTime ?? time);
     }

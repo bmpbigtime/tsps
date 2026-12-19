@@ -5,6 +5,7 @@ import {
     isHandheldDevice,
     isIos,
 } from "../../common/utils/DeviceUtil";
+import { sparseCacheBudgetBytes } from "../../common/utils/HandheldMemoryLimits";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
 
 export type PerformanceTier = "low" | "medium" | "high";
@@ -73,10 +74,19 @@ const LOW_END_PLUGIN_KEY = "lowenddeviceplugin";
 const handheldCaps = {
     workerCount: 1,
     mapSquareCacheLimit: 64,
+    // Keep a phone's resident map window and upload work at the Low footprint even when
+    // Medium/High is selected: four full squares on an iPhone reached ~97 MB of geometry.
+    drawDistanceCap: 12,
+    lodThresholdCap: 6,
     sceneChunkMaxSquares: 1,
     sceneChunkMaxBytes: 24 << 20,
     // Interim until the resource ledger can prove 2x fits at the current canvas size.
     sceneMsaaSamples: 0,
+    // The HUD is the largest per-frame JS cost on a phone when not capped.
+    hudMaxHz: 25,
+    hudSizeCacheMs: 500,
+    unanimatedPlayerCount: 25,
+    maxPlayersPerMap: 32,
 };
 
 function readNumber(value: unknown): number | undefined {
@@ -410,6 +420,12 @@ function buildPolicy(
     const mapSquareCacheLimit = handheld
         ? Math.min(base.mapSquareCacheLimit, handheldCaps.mapSquareCacheLimit)
         : base.mapSquareCacheLimit;
+    const drawDistanceCap = handheld
+        ? Math.min(base.drawDistanceCap, handheldCaps.drawDistanceCap)
+        : base.drawDistanceCap;
+    const lodThresholdCap = handheld
+        ? Math.min(base.lodThresholdCap, handheldCaps.lodThresholdCap)
+        : base.lodThresholdCap;
     const sceneChunkMaxSquares = handheld
         ? Math.min(base.sceneChunkMaxSquares, handheldCaps.sceneChunkMaxSquares)
         : base.sceneChunkMaxSquares;
@@ -419,6 +435,15 @@ function buildPolicy(
     const sceneMsaaSamples = handheld
         ? Math.min(base.sceneMsaaSamples, handheldCaps.sceneMsaaSamples)
         : base.sceneMsaaSamples;
+    // 0 means uncapped in the preset table; a handheld still needs a HUD rate and a size cache.
+    const hudMaxHz = handheld
+        ? (base.hudMaxHz > 0 ? Math.min(base.hudMaxHz, handheldCaps.hudMaxHz) : handheldCaps.hudMaxHz)
+        : base.hudMaxHz;
+    const hudSizeCacheMs = handheld
+        ? (base.hudSizeCacheMs > 0
+            ? Math.min(base.hudSizeCacheMs, handheldCaps.hudSizeCacheMs)
+            : handheldCaps.hudSizeCacheMs)
+        : base.hudSizeCacheMs;
 
     return {
         mode,
@@ -427,8 +452,8 @@ function buildPolicy(
         auto,
         facts,
         sceneResolution: explicitSceneResolution ?? base.sceneResolution,
-        drawDistanceCap: explicitDrawDistance ?? base.drawDistanceCap,
-        lodThresholdCap: base.lodThresholdCap,
+        drawDistanceCap: explicitDrawDistance ?? drawDistanceCap,
+        lodThresholdCap,
         fpsLimit: explicitFps ?? base.fpsLimit,
         sceneMsaaSamples,
         workerCount,
@@ -439,12 +464,16 @@ function buildPolicy(
         cacheRestore: handheld ? false : base.cacheRestore,
         cachePrefetch: handheld ? false : base.cachePrefetch,
         nearbyOnlyMaps: handheld ? true : base.nearbyOnlyMaps,
-        oneMapSquarePerFrame: base.oneMapSquarePerFrame,
-        hudMaxHz: base.hudMaxHz,
-        hudSizeCacheMs: base.hudSizeCacheMs,
-        unanimatedPlayerCount: base.unanimatedPlayerCount,
-        maxPlayersPerMap: base.maxPlayersPerMap,
-        reducedOverlayWork: base.reducedOverlayWork,
+        oneMapSquarePerFrame: handheld ? true : base.oneMapSquarePerFrame,
+        hudMaxHz,
+        hudSizeCacheMs,
+        unanimatedPlayerCount: handheld
+            ? Math.min(base.unanimatedPlayerCount, handheldCaps.unanimatedPlayerCount)
+            : base.unanimatedPlayerCount,
+        maxPlayersPerMap: handheld
+            ? Math.min(base.maxPlayersPerMap, handheldCaps.maxPlayersPerMap)
+            : base.maxPlayersPerMap,
+        reducedOverlayWork: handheld ? true : base.reducedOverlayWork,
         colorBanding: base.colorBanding,
         autoFogDepthFactor: base.autoFogDepthFactor,
         explicitDrawDistance,
@@ -537,14 +566,18 @@ export interface WorkerPerformancePolicy {
     mapSquareCacheLimit: number;
     sceneChunkMaxSquares: number;
     sceneChunkMaxBytes: number;
+    /** Handheld-only sparse-cache memory cap; undefined keeps the desktop unlimited cache. */
+    mobileCacheBudgetBytes?: number;
 }
 
 export function getWorkerPerformancePolicy(): WorkerPerformancePolicy {
     const policy = getPerformancePolicy();
+    const mobileCacheBudgetBytes = sparseCacheBudgetBytes();
     return {
         mapSquareCacheLimit: policy.mapSquareCacheLimit,
         sceneChunkMaxSquares: policy.sceneChunkMaxSquares,
         sceneChunkMaxBytes: policy.sceneChunkMaxBytes,
+        ...(mobileCacheBudgetBytes !== undefined ? { mobileCacheBudgetBytes } : {}),
     };
 }
 

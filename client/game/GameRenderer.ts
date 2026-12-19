@@ -362,6 +362,18 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
         super.stop();
     }
 
+    protected override onVisibilityPause(): void {
+        try {
+            this.osrsClient.suspendClientTickLoop();
+        } catch {}
+    }
+
+    protected override onVisibilityResume(): void {
+        try {
+            this.osrsClient.resumeClientTickLoop();
+        } catch {}
+    }
+
     override async init() {
         this.osrsClient.inputManager.init(this.canvas);
     }

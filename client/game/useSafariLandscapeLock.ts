@@ -124,6 +124,7 @@ export function useSafariLandscapeLock(enabled: boolean = true): MobileLandscape
 
         const root = document.documentElement;
         let rafId: number | undefined;
+        let debounceId: ReturnType<typeof setTimeout> | undefined;
         let lastApplied: { width: number; height: number } | undefined;
 
         const applyViewportMetrics = () => {
@@ -172,15 +173,32 @@ export function useSafariLandscapeLock(enabled: boolean = true): MobileLandscape
             root.dataset.iosSafariForceLandscape = "1";
         };
 
-        const scheduleApply = () => {
-            if (rafId !== undefined) {
-                cancelAnimationFrame(rafId);
+        const scheduleApply = (immediate: boolean = false) => {
+            if (immediate) {
+                if (debounceId !== undefined) {
+                    clearTimeout(debounceId);
+                    debounceId = undefined;
+                }
+                if (rafId !== undefined) cancelAnimationFrame(rafId);
+                rafId = requestAnimationFrame(() => {
+                    rafId = undefined;
+                    applyViewportMetrics();
+                });
+                return;
             }
-            rafId = requestAnimationFrame(() => {
-                rafId = undefined;
-                applyViewportMetrics();
-            });
+            // Orientation and standalone viewport events arrive in a short burst on iOS;
+            // coalesce them into one rotation/layout update.
+            if (debounceId !== undefined) clearTimeout(debounceId);
+            debounceId = setTimeout(() => {
+                debounceId = undefined;
+                if (rafId !== undefined) cancelAnimationFrame(rafId);
+                rafId = requestAnimationFrame(() => {
+                    rafId = undefined;
+                    applyViewportMetrics();
+                });
+            }, 120);
         };
+        const onViewportEvent = () => scheduleApply(false);
 
         const tryLockLandscape = () => {
             if (allowPortrait) return;
@@ -200,34 +218,37 @@ export function useSafariLandscapeLock(enabled: boolean = true): MobileLandscape
         };
 
         if (allowPortrait) releaseLandscapeLock();
-        scheduleApply();
+        scheduleApply(true);
         tryLockLandscape();
 
-        window.addEventListener("resize", scheduleApply);
-        window.addEventListener("orientationchange", scheduleApply);
-        window.addEventListener("pageshow", scheduleApply);
-        document.addEventListener("visibilitychange", scheduleApply);
+        window.addEventListener("resize", onViewportEvent);
+        window.addEventListener("orientationchange", onViewportEvent);
+        window.addEventListener("pageshow", onViewportEvent);
+        document.addEventListener("visibilitychange", onViewportEvent);
         // Re-evaluate when focus leaves an editable element (keyboard closing).
-        document.addEventListener("focusout", scheduleApply);
+        document.addEventListener("focusout", onViewportEvent);
         window.addEventListener("touchstart", tryLockLandscape, { passive: true });
         window.addEventListener("click", tryLockLandscape);
 
         const viewport = window.visualViewport;
-        viewport?.addEventListener("resize", scheduleApply);
-        viewport?.addEventListener("scroll", scheduleApply);
+        viewport?.addEventListener("resize", onViewportEvent);
+        viewport?.addEventListener("scroll", onViewportEvent);
 
         return () => {
-            window.removeEventListener("resize", scheduleApply);
-            window.removeEventListener("orientationchange", scheduleApply);
-            window.removeEventListener("pageshow", scheduleApply);
-            document.removeEventListener("visibilitychange", scheduleApply);
-            document.removeEventListener("focusout", scheduleApply);
+            window.removeEventListener("resize", onViewportEvent);
+            window.removeEventListener("orientationchange", onViewportEvent);
+            window.removeEventListener("pageshow", onViewportEvent);
+            document.removeEventListener("visibilitychange", onViewportEvent);
+            document.removeEventListener("focusout", onViewportEvent);
             window.removeEventListener("touchstart", tryLockLandscape);
             window.removeEventListener("click", tryLockLandscape);
-            viewport?.removeEventListener("resize", scheduleApply);
-            viewport?.removeEventListener("scroll", scheduleApply);
+            viewport?.removeEventListener("resize", onViewportEvent);
+            viewport?.removeEventListener("scroll", onViewportEvent);
             if (rafId !== undefined) {
                 cancelAnimationFrame(rafId);
+            }
+            if (debounceId !== undefined) {
+                clearTimeout(debounceId);
             }
             root.style.removeProperty("--ios-safari-vw");
             root.style.removeProperty("--ios-safari-vh");

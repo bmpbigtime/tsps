@@ -195,6 +195,7 @@ import { KNOWN_WATER_TEXTURE_IDS } from "../water/WaterTextureIds";
 import type { WebGLOsrsRendererHost } from "./hostInterface";
 import { RENDER_CONSTANTS, BrowserQualityProfile, DESKTOP_QUALITY_PROFILE, MEDIUM_QUALITY_PROFILE, IOS_SAFARI_QUALITY_PROFILE, MOBILE_TOUCH_QUALITY_PROFILE, LOW_END_QUALITY_PROFILE } from "./constants";
 import { getPerformancePolicy } from "../../game/performance/PerformancePolicy";
+import { getMobileAdaptiveSceneScale } from "./MobileAdaptiveQuality";
 
 /** OSRS fixed-mode toplevel; its gameframe renders at a fixed 765x503. */
 const FIXED_GAMEFRAME_ROOT = 548;
@@ -516,7 +517,11 @@ export function resolveSceneScale(pluginScale: number, hdPercent?: number, debug
     const mobileBaseline = isHandheldDevice && policy.preset !== "low" && canvasScale > RENDER_CONSTANTS.HANDHELD_LOW_CANVAS_SCALE
         ? baseline * (RENDER_CONSTANTS.HANDHELD_LOW_CANVAS_SCALE / canvasScale)
         : baseline;
-    return hdPercent === undefined ? mobileBaseline : resolveHdResolutionScale(hdPercent, mobileBaseline);
+    // Only handhelds adapt at runtime; desktop keeps the exact policy scale.
+    const effectiveBaseline = isHandheldDevice
+        ? mobileBaseline * getMobileAdaptiveSceneScale()
+        : mobileBaseline;
+    return hdPercent === undefined ? effectiveBaseline : resolveHdResolutionScale(hdPercent, effectiveBaseline);
 }
 
 export function getSceneResolutionScale(host: WebGLOsrsRendererHost): number {
