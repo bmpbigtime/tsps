@@ -60,16 +60,23 @@ async function main(): Promise<void> {
     assert.equal(resolveWebGPURenderDistance(host), 70);
     assert.equal(resolveWebGPULodDistance(host), 68);
 
-    // The same override on a phone still beats the Auto mobile cap, even though handheld memory
-    // budgets stay in force for workers/caches.
+    // On Android an explicit draw distance still beats the mobile cap. On iOS the total
+    // memory budget clamps it to the selected device tier's draw-distance cap.
     const phoneFacts = {
         handheld: true, ios: true, phone: true, coarsePointer: true,
         cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "phone-explicit",
     };
     const phonePolicy = computePerformancePolicy(config, { facts: phoneFacts, probe: false });
-    assert.equal(phonePolicy.explicitDrawDistance, 70);
+    assert.equal(phonePolicy.iosMemoryBudget?.tier, "high");
+    assert.equal(phonePolicy.explicitDrawDistance, 16, "iOS explicit draw distance is capped by the high tier");
     assert.equal(phonePolicy.workerCount, 1, "phone worker memory cap remains");
     assert.equal(phonePolicy.cacheFullDat2, false, "phone full-cache cap remains");
+    const androidPolicy = computePerformancePolicy(config, {
+        facts: { ...phoneFacts, ios: false, signature: "android-explicit" },
+        probe: false,
+    });
+    assert.equal(androidPolicy.explicitDrawDistance, 70, "Android keeps the explicit override behavior");
+    assert.equal(androidPolicy.iosMemoryBudget, undefined);
 
     console.log("mobile render settings: tier caps, explicit overrides, shared WebGPU behavior");
 }

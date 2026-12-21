@@ -2,6 +2,7 @@ import { CacheLike, openCache } from "../CacheFiles";
 import { Sector } from "../store/Sector";
 import { SparseDat2 } from "../store/SparseDat2";
 import { PresenceBitset } from "./PresenceBitset";
+import { iosMemoryBudget } from "../../../game/performance/IosMemoryBudget";
 
 const RANGE_SEGMENT = "/range/";
 const MANIFEST_SEGMENT = "/range/manifest";
@@ -102,6 +103,13 @@ export class Js5Persistence {
         this.memoryBudgetBytes =
             bytes !== undefined && Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : undefined;
         this.maybeEvict();
+        this.reportResident();
+    }
+
+    /** Evicts only as much as the iOS ledger requests; the tier budget stays configured. */
+    trimTo(targetResidentBytes: number): number {
+        const target = Math.max(0, Math.floor(Number.isFinite(targetResidentBytes) ? targetResidentBytes : 0));
+        return this.evictDownTo(target);
     }
 
     setEvictListener(
@@ -110,14 +118,26 @@ export class Js5Persistence {
         this.onEvict = listener;
     }
 
-    getMemoryStats(): { budgetBytes?: number; evictedBytes: number } {
-        return { budgetBytes: this.memoryBudgetBytes, evictedBytes: this.evictedBytes };
+    getMemoryStats(): { budgetBytes?: number; evictedBytes: number; residentBytes: number } {
+        return {
+            budgetBytes: this.memoryBudgetBytes,
+            evictedBytes: this.evictedBytes,
+            residentBytes: this.buffer.allocatedBytes,
+        };
+    }
+
+    private reportResident(): void {
+        iosMemoryBudget.setUsage("cache", this.buffer.allocatedBytes);
     }
 
     private maybeEvict(): void {
-        const maxBytes = this.memoryBudgetBytes;
+        if (this.memoryBudgetBytes === undefined) return;
+        this.evictDownTo(this.memoryBudgetBytes);
+    }
+
+    private evictDownTo(maxBytes: number): number {
         const evictOldest = this.buffer.evictOldest;
-        if (maxBytes === undefined || typeof evictOldest !== "function") return;
+        if (typeof evictOldest !== "function") return 0;
         const sectorCount = Math.ceil(this.buffer.byteLength / Sector.SIZE);
         const freed = evictOldest.call(
             this.buffer,
@@ -139,9 +159,12 @@ export class Js5Persistence {
                 this.presence.clearSectors(start, end - start);
             },
         );
-        if (freed <= 0) return;
-        this.evictedBytes += freed;
-        this.onEvict?.(freed, this.evictedBytes, this.buffer.allocatedBytes);
+        if (freed > 0) {
+            this.evictedBytes += freed;
+            this.onEvict?.(freed, this.evictedBytes, this.buffer.allocatedBytes);
+        }
+        this.reportResident();
+        return freed;
     }
 
     async writeManifest(version: string): Promise<void> {
@@ -207,6 +230,7 @@ export class Js5Persistence {
             console.warn("[js5] Failed restoring persisted ranges:", e);
         }
         this.maybeEvict();
+        this.reportResident();
         return restored;
     }
 
@@ -269,6 +293,7 @@ export class Js5Persistence {
 
     /** Queue a fetched byte range for persistence (write-behind, coalesced). */
     queue(byteOffset: number, byteLength: number): void {
+        this.reportResident();
         const start = Math.floor(byteOffset / Sector.SIZE);
         const endByte = Math.min(byteOffset + byteLength, this.buffer.byteLength);
         const end =

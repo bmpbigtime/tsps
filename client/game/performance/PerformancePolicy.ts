@@ -7,6 +7,12 @@ import {
 } from "../../common/utils/DeviceUtil";
 import { sparseCacheBudgetBytes } from "../../common/utils/HandheldMemoryLimits";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
+import {
+    configureIosMemoryBudget,
+    resolveIosMemoryBudget,
+    type IosMemoryBudgetProfile,
+    type IosMemoryOverride,
+} from "./IosMemoryBudget";
 
 export type PerformanceTier = "low" | "medium" | "high";
 export type PerformancePreset = "auto-mobile" | "low" | "medium" | "high";
@@ -62,10 +68,12 @@ export interface PerformancePolicy {
     reducedOverlayWork: boolean;
     colorBanding: number;
     autoFogDepthFactor: number;
-    /** An explicit user draw-distance choice bypasses the preset/profile cap. */
+    /** Explicit user draw distance bypasses preset caps, but not an iOS tier cap. */
     explicitDrawDistance: number | null;
     /** An explicit user FPS choice (0 = uncapped), or null when the preset supplies it. */
     explicitFpsLimit: number | null;
+    /** Present only on iOS; Android and desktop keep their existing behavior. */
+    iosMemoryBudget?: IosMemoryBudgetProfile;
 }
 
 const AUTO_KEY = "osrs.performance.autoTier";
@@ -396,7 +404,12 @@ function presetValues(preset: PerformancePreset, facts: PerformanceFacts) {
 function buildPolicy(
     mode: PerformanceMode,
     facts: PerformanceFacts,
-    overrides: { sceneResolution: number; drawDistance: number; fpsLimit: number },
+    overrides: {
+        sceneResolution: number;
+        drawDistance: number;
+        fpsLimit: number;
+        iosMemoryProfile: IosMemoryOverride;
+    },
     resolvedAutoTier?: PerformanceTier,
 ): PerformancePolicy {
     const auto = mode === PerformanceMode.AUTO;
@@ -405,6 +418,7 @@ function buildPolicy(
         : (mode as PerformanceTier);
     const preset: PerformancePreset = auto && facts.handheld ? "auto-mobile" : tier;
     const base = presetValues(preset, facts);
+    const iosMemoryBudget = resolveIosMemoryBudget(facts, overrides.iosMemoryProfile);
 
     const explicitDrawDistance = overrides.drawDistance > 0 ? overrides.drawDistance : null;
     const explicitSceneResolution =
@@ -418,19 +432,34 @@ function buildPolicy(
         ? Math.min(base.workerCount, handheldCaps.workerCount)
         : base.workerCount;
     const mapSquareCacheLimit = handheld
-        ? Math.min(base.mapSquareCacheLimit, handheldCaps.mapSquareCacheLimit)
+        ? Math.min(
+              base.mapSquareCacheLimit,
+              iosMemoryBudget?.mapSquareCacheLimit ?? handheldCaps.mapSquareCacheLimit,
+          )
         : base.mapSquareCacheLimit;
     const drawDistanceCap = handheld
-        ? Math.min(base.drawDistanceCap, handheldCaps.drawDistanceCap)
+        ? Math.min(
+              base.drawDistanceCap,
+              iosMemoryBudget?.drawDistanceCap ?? handheldCaps.drawDistanceCap,
+          )
         : base.drawDistanceCap;
     const lodThresholdCap = handheld
-        ? Math.min(base.lodThresholdCap, handheldCaps.lodThresholdCap)
+        ? Math.min(
+              base.lodThresholdCap,
+              iosMemoryBudget?.lodThresholdCap ?? handheldCaps.lodThresholdCap,
+          )
         : base.lodThresholdCap;
     const sceneChunkMaxSquares = handheld
-        ? Math.min(base.sceneChunkMaxSquares, handheldCaps.sceneChunkMaxSquares)
+        ? Math.min(
+              base.sceneChunkMaxSquares,
+              iosMemoryBudget?.sceneChunkMaxSquares ?? handheldCaps.sceneChunkMaxSquares,
+          )
         : base.sceneChunkMaxSquares;
     const sceneChunkMaxBytes = handheld
-        ? Math.min(base.sceneChunkMaxBytes, handheldCaps.sceneChunkMaxBytes)
+        ? Math.min(
+              base.sceneChunkMaxBytes,
+              iosMemoryBudget?.sceneChunkMaxBytes ?? handheldCaps.sceneChunkMaxBytes,
+          )
         : base.sceneChunkMaxBytes;
     const sceneMsaaSamples = handheld
         ? Math.min(base.sceneMsaaSamples, handheldCaps.sceneMsaaSamples)
@@ -444,6 +473,10 @@ function buildPolicy(
             ? Math.min(base.hudSizeCacheMs, handheldCaps.hudSizeCacheMs)
             : handheldCaps.hudSizeCacheMs)
         : base.hudSizeCacheMs;
+    // An explicit choice cannot lift an iOS budget above its tier's cap.
+    const effectiveExplicitDrawDistance = explicitDrawDistance !== null && iosMemoryBudget
+        ? Math.min(explicitDrawDistance, iosMemoryBudget.drawDistanceCap)
+        : explicitDrawDistance;
 
     return {
         mode,
@@ -452,7 +485,7 @@ function buildPolicy(
         auto,
         facts,
         sceneResolution: explicitSceneResolution ?? base.sceneResolution,
-        drawDistanceCap: explicitDrawDistance ?? drawDistanceCap,
+        drawDistanceCap: effectiveExplicitDrawDistance ?? drawDistanceCap,
         lodThresholdCap,
         fpsLimit: explicitFps ?? base.fpsLimit,
         sceneMsaaSamples,
@@ -476,8 +509,9 @@ function buildPolicy(
         reducedOverlayWork: handheld ? true : base.reducedOverlayWork,
         colorBanding: base.colorBanding,
         autoFogDepthFactor: base.autoFogDepthFactor,
-        explicitDrawDistance,
+        explicitDrawDistance: effectiveExplicitDrawDistance,
         explicitFpsLimit: explicitFps,
+        iosMemoryBudget,
     };
 }
 
@@ -492,6 +526,7 @@ function readConfig(configManager: ConfigManager) {
         sceneResolution: config.sceneResolution(),
         drawDistance: config.drawDistance(),
         fpsLimit: config.fpsLimit(),
+        iosMemoryProfile: config.iosMemoryProfile() as IosMemoryOverride,
     };
 }
 
@@ -532,17 +567,22 @@ export function computePerformancePolicy(
     return buildPolicy(mode, facts, overrides, resolvedAutoTier);
 }
 
+function activatePolicy(policy: PerformancePolicy): PerformancePolicy {
+    configureIosMemoryBudget(policy.iosMemoryBudget);
+    return policy;
+}
+
 export function initPerformancePolicy(configManager: ConfigManager): PerformancePolicy {
     if (currentPolicy && currentConfigManager === configManager) return currentPolicy;
     currentConfigManager = configManager;
-    currentPolicy = computePerformancePolicy(configManager);
+    currentPolicy = activatePolicy(computePerformancePolicy(configManager));
     for (const listener of listeners) listener(currentPolicy);
     return currentPolicy;
 }
 
 export function refreshPerformancePolicy(): PerformancePolicy {
     currentConfigManager ??= new ConfigManager();
-    currentPolicy = computePerformancePolicy(currentConfigManager);
+    currentPolicy = activatePolicy(computePerformancePolicy(currentConfigManager));
     for (const listener of listeners) listener(currentPolicy);
     return currentPolicy;
 }
@@ -552,7 +592,7 @@ export function getPerformancePolicy(): PerformancePolicy {
         // The worker count is chosen in the React tree before OsrsClient constructs RuneLite,
         // so the first read must already use the saved mode and the same Auto probe result.
         currentConfigManager ??= new ConfigManager();
-        currentPolicy = computePerformancePolicy(currentConfigManager);
+        currentPolicy = activatePolicy(computePerformancePolicy(currentConfigManager));
     }
     return currentPolicy;
 }
@@ -572,7 +612,7 @@ export interface WorkerPerformancePolicy {
 
 export function getWorkerPerformancePolicy(): WorkerPerformancePolicy {
     const policy = getPerformancePolicy();
-    const mobileCacheBudgetBytes = sparseCacheBudgetBytes();
+    const mobileCacheBudgetBytes = policy.iosMemoryBudget?.sparseCacheBytes ?? sparseCacheBudgetBytes();
     return {
         mapSquareCacheLimit: policy.mapSquareCacheLimit,
         sceneChunkMaxSquares: policy.sceneChunkMaxSquares,
@@ -602,6 +642,7 @@ export function resetPerformancePolicyForTests(): void {
     currentConfigManager = undefined;
     clearAutoCache();
     listeners.clear();
+    configureIosMemoryBudget(undefined);
 }
 
 export function _setAutoCacheForTests(signature: string, tier: PerformanceTier, probeMs?: number): void {

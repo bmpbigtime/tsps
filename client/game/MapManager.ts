@@ -3,6 +3,7 @@ import { MapFileIndex, getMapSquareId } from "../rs/map/MapFileIndex";
 import { Scene } from "../rs/scene/Scene";
 import { Camera } from "./Camera";
 import { ClientState } from "./ClientState";
+import { shouldDeferIosOffscreenMapLoad } from "./performance/IosMemoryBudget";
 
 // Returns squared distance (no sqrt needed for sorting)
 function getMapDistanceSq(x: number, z: number, mapX: number, mapY: number): number {
@@ -29,6 +30,8 @@ export interface MapSquare {
     farOnly?: boolean;
     mapX: number;
     mapY: number;
+    /** Estimated GPU geometry bytes for this square (WebGL/WebGPU maps expose it). */
+    geometryGpuBytes?: number;
     getRenderBaseTileX?(): number;
     getRenderBaseTileY?(): number;
     getLocalTileSpan?(): number;
@@ -387,6 +390,37 @@ export class MapManager<T extends MapSquare> {
         }
     }
 
+    /** Removes offscreen/retained squares until the iOS budget has enough geometry headroom. */
+    shedOffscreenMaps(maxToRemove: number): number {
+        let remaining = Math.max(0, maxToRemove | 0);
+        if (remaining === 0 || this.mapSquares.size === 0) return 0;
+        const distance = (id: number) => getMapDistanceSq(this.viewX, this.viewZ, id >> 8, id & 255);
+        const order: number[] = [];
+        for (const id of this.retainedSceneryMapIds) {
+            if (this.mapSquares.has(id) && !this.worldEntityMapIds.has(id)) order.push(id);
+        }
+        const offGrid = [...this.mapSquares.keys()]
+            .filter((id) => !this.worldEntityMapIds.has(id) && !this.gridMapIdSet.has(id) &&
+                !this.activeGridMapIdSet.has(id) && !order.includes(id))
+            .sort((a, b) => distance(b) - distance(a));
+        order.push(...offGrid);
+        const offView = [...this.mapSquares.keys()]
+            .filter((id) => !this.worldEntityMapIds.has(id) && !this.activeGridMapIdSet.has(id) &&
+                !order.includes(id))
+            .sort((a, b) => distance(b) - distance(a));
+        order.push(...offView);
+        let freedBytes = 0;
+        for (const id of order) {
+            if (remaining <= 0) break;
+            const map = this.mapSquares.get(id);
+            if (!map) continue;
+            freedBytes += Math.max(0, Number(map.geometryGpuBytes) || 0);
+            this.removeMap(id >> 8, id & 255);
+            remaining--;
+        }
+        return freedBytes;
+    }
+
     removeMap(mapX: number, mapY: number): void {
         const mapId = getMapSquareId(mapX, mapY);
         this.retainedSceneryMapIds.delete(mapId);
@@ -444,6 +478,7 @@ export class MapManager<T extends MapSquare> {
         }
         const retryAfter = this.mapLoadRetryAfter.get(mapId);
         if (retryAfter !== undefined && Date.now() < retryAfter) return false;
+        if (!this.isMapInView(mapId) && shouldDeferIosOffscreenMapLoad()) return false;
         this.mapLoadRetryAfter.delete(mapId);
         this.loadingMapIds.add(mapId);
         try {

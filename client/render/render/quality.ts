@@ -195,6 +195,7 @@ import { KNOWN_WATER_TEXTURE_IDS } from "../water/WaterTextureIds";
 import type { WebGLOsrsRendererHost } from "./hostInterface";
 import { RENDER_CONSTANTS, BrowserQualityProfile, DESKTOP_QUALITY_PROFILE, MEDIUM_QUALITY_PROFILE, IOS_SAFARI_QUALITY_PROFILE, MOBILE_TOUCH_QUALITY_PROFILE, LOW_END_QUALITY_PROFILE } from "./constants";
 import { getPerformancePolicy } from "../../game/performance/PerformancePolicy";
+import { getIosMemoryBudgetSceneScale } from "../../game/performance/IosMemoryBudget";
 import { getMobileAdaptiveSceneScale } from "./MobileAdaptiveQuality";
 
 /** OSRS fixed-mode toplevel; its gameframe renders at a fixed 765x503. */
@@ -517,9 +518,10 @@ export function resolveSceneScale(pluginScale: number, hdPercent?: number, debug
     const mobileBaseline = isHandheldDevice && policy.preset !== "low" && canvasScale > RENDER_CONSTANTS.HANDHELD_LOW_CANVAS_SCALE
         ? baseline * (RENDER_CONSTANTS.HANDHELD_LOW_CANVAS_SCALE / canvasScale)
         : baseline;
-    // Only handhelds adapt at runtime; desktop keeps the exact policy scale.
+    // Only handhelds adapt at runtime; desktop keeps the exact policy scale. On iOS the
+    // total-memory governor also narrows the scene while the ledger is over its soft limit.
     const effectiveBaseline = isHandheldDevice
-        ? mobileBaseline * getMobileAdaptiveSceneScale()
+        ? mobileBaseline * getMobileAdaptiveSceneScale() * getIosMemoryBudgetSceneScale()
         : mobileBaseline;
     return hdPercent === undefined ? effectiveBaseline : resolveHdResolutionScale(hdPercent, effectiveBaseline);
 }

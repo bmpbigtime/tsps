@@ -307,6 +307,7 @@ import { Js5RangeClient } from "../rs/cache/js5/Js5RangeClient";
 import { isJs5CoordinatorMessage } from "../rs/cache/js5/Js5Coordinator";
 import { PresenceBitset } from "../rs/cache/js5/PresenceBitset";
 import { SparseMemoryStore } from "../rs/cache/store/SparseMemoryStore";
+import { getPerformancePolicy } from "./performance/PerformancePolicy";
 import { CacheList, LoadedCache, getSparsePersistence, startSparsePrefetch } from "./Caches";
 import { Camera, CameraView, ProjectionType } from "./Camera";
 import {
@@ -8418,9 +8419,11 @@ export class OsrsClient {
         // Keep one extra ring warm for short camera/player oscillations.
         const warmRadius = mapRadius + 1;
         const warmGridSize = (warmRadius * 2 + 1) ** 2;
+        const maxResidentMaps = getPerformancePolicy().iosMemoryBudget?.maxResidentMaps ??
+            MOBILE_MAX_RESIDENT_MAPS;
         const mapBudget = Math.max(
             activeGridSize,
-            Math.min(MOBILE_MAX_RESIDENT_MAPS, warmGridSize),
+            Math.min(maxResidentMaps, warmGridSize),
         );
         try {
             this.renderer.mapManager.setMaxResidentMaps(mapBudget);

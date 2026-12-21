@@ -1,5 +1,6 @@
 import { getCanvasCssSize, isHandheldDevice } from "../../common/utils/DeviceUtil";
 import { recordMobileFrameTime } from "../../render/render/MobileAdaptiveQuality";
+import { observeIosMemoryBudgetFrame } from "../performance/IosMemoryBudget";
 import { RenderStats } from "./RenderStats";
 
 function isDocumentHidden(): boolean {
@@ -311,6 +312,7 @@ export abstract class Renderer {
 
             if (isHandheldDevice) {
                 recordMobileFrameTime(this.stats.frameTime, fpsLimit);
+                observeIosMemoryBudgetFrame(this.stats, performance.now());
             }
 
             this.onFrameEnd();

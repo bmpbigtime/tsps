@@ -1,5 +1,6 @@
 import { SoundEffectLoader } from "../../rs/audio/SoundEffectLoader";
 import { soundEffectMemoryLimits } from "../../common/utils/HandheldMemoryLimits";
+import { iosMemoryBudget } from "../performance/IosMemoryBudget";
 import type { RawSoundData } from "../../rs/audio/legacy/SoundEffect";
 import type { SeqSoundEffect } from "../../rs/config/seqtype/SeqType";
 import {
@@ -345,6 +346,7 @@ export class SoundEffectSystem {
         this.decodedCache.set(cacheKey, decoded);
         this.decodedCacheBytes += Math.max(0, decoded.channelData?.byteLength ?? 0);
         this.evictDecodedCache(cacheKey);
+        iosMemoryBudget.setUsage("audio", this.getAudioMemoryBytes());
 
         return decoded;
     }
@@ -1431,5 +1433,6 @@ export class SoundEffectSystem {
         this.decodedCache.clear();
         this.decodedCacheBytes = 0;
         this.warnedSounds.clear();
+        iosMemoryBudget.setUsage("audio", 0);
     }
 }

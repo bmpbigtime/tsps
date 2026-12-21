@@ -73,6 +73,21 @@ export const PerformanceConfig = ConfigGroup("performance", {
         position: 5,
         default: false,
     }),
+    iosMemoryProfile: ConfigItem({
+        name: "iOS memory profile",
+        description:
+            "Total memory budget used only on iPhone/iPad. Auto picks a tier from the device's " +
+            "visible hardware facts; Constrained, Standard or High overrides it. Ignored on " +
+            "desktop and Android, which keep their existing limits.",
+        position: 6,
+        enum: {
+            Auto: "auto",
+            Constrained: "constrained",
+            Standard: "standard",
+            High: "high",
+        },
+        default: "auto",
+    }),
 });
 
 export type PerformanceConfigValues = {
@@ -81,4 +96,5 @@ export type PerformanceConfigValues = {
     drawDistance: number;
     fpsLimit: number;
     displayFps: boolean;
+    iosMemoryProfile: "auto" | "constrained" | "standard" | "high";
 };

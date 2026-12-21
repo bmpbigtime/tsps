@@ -1,6 +1,7 @@
 import { isIos, isSafari } from "../common/utils/DeviceUtil";
 import { sparseCacheBudgetBytes } from "../common/utils/HandheldMemoryLimits";
 import { getPerformancePolicy } from "./performance/PerformancePolicy";
+import { iosMemoryBudget } from "./performance/IosMemoryBudget";
 import { getCacheBaseUrl, getCacheListUrl } from "../config/clientEnv";
 import { CacheFiles, ProgressListener } from "../rs/cache/CacheFiles";
 import { CacheInfo, getLatestCache } from "../rs/cache/CacheInfo";
@@ -596,9 +597,17 @@ async function loadCacheFilesSparse(
     const cacheFiles = new CacheFiles(files);
     const store = SparseMemoryStore.fromSparseFiles(cacheFiles, presence, dat2);
     const persistence = new Js5Persistence(info.name, dat2Path, dat2, presence);
-    const mobileCacheBudgetBytes = sparseCacheBudgetBytes();
+    const iosMemoryBudgetProfile = getPerformancePolicy().iosMemoryBudget;
+    const mobileCacheBudgetBytes = iosMemoryBudgetProfile?.sparseCacheBytes ?? sparseCacheBudgetBytes();
     if (mobileCacheBudgetBytes !== undefined) {
         persistence.setMemoryBudget(mobileCacheBudgetBytes);
+    }
+    if (iosMemoryBudgetProfile) {
+        iosMemoryBudget.registerShedder(`js5-cache:${info.name}`, "cache", (requiredBytes) => {
+            const resident = persistence.getMemoryStats().residentBytes;
+            const target = Math.max(0, resident - Math.max(0, requiredBytes));
+            return persistence.trimTo(target);
+        });
     }
 
     // Persisted ranges only apply to the exact dat2 they were fetched from; a
