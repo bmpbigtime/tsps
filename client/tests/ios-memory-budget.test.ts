@@ -105,7 +105,7 @@ test("PerformancePolicy applies iOS tier caps and leaves Android/desktop unchang
     const forcedHigh = policyFor(PerformanceMode.LOW, iosPhone, "high");
     assert.equal(forcedHigh.iosMemoryBudget?.tier, "high");
     assert.equal(forcedHigh.iosMemoryBudget?.source, "override");
-    assert.equal(forcedHigh.iosMemoryBudget?.sparseCacheBytes, 48 * IOS_MB);
+    assert.equal(forcedHigh.iosMemoryBudget?.sparseCacheBytes, 64 * IOS_MB);
 });
 
 test("ledger admits/evicts optional memory and sheds before lowering scene scale", () => {
@@ -173,6 +173,39 @@ test("ledger admits/evicts optional memory and sheds before lowering scene scale
     assert.equal(iosMemoryBudget.snapshot().deferredOffscreenLoads, beforeDefer + 1);
 
     iosMemoryBudget.resetForTests();
+    resetIosMemoryBudgetForTests();
+});
+
+test("soft shedding does not repeatedly evict cache when geometry alone keeps total over budget", () => {
+    resetIosMemoryBudgetForTests();
+    const profile = buildIosMemoryBudgetProfile("constrained", "override");
+    _setIosMemoryBudgetProfileForTests(profile);
+    let cache = 20 * IOS_MB;
+    let shedCalls = 0;
+    iosMemoryBudget.setUsage("cache", cache);
+    iosMemoryBudget.registerShedder("cache-test", "cache", (requiredBytes) => {
+        shedCalls++;
+        const freed = Math.min(cache, requiredBytes);
+        cache -= freed;
+        return freed;
+    });
+    const stats = { geometryGpuBytes: 140 * IOS_MB, loadedMaps: 1, width: 0, height: 0, sceneWidth: 0, sceneHeight: 0 };
+    // 140 MB geometry alone is already over the 136 MB soft limit.
+    iosMemoryBudget.observeFrame(stats, 0);
+    assert.equal(shedCalls, 1);
+    assert.equal(cache, 0);
+
+    // A small cache refill must not trigger another eviction immediately.
+    cache = 5 * IOS_MB;
+    iosMemoryBudget.setUsage("cache", cache);
+    iosMemoryBudget.observeFrame(stats, 600);
+    assert.equal(shedCalls, 1, "refills inside the hysteresis window do not churn the cache");
+
+    // A substantial refill can be shed again once it matters.
+    cache = 20 * IOS_MB;
+    iosMemoryBudget.setUsage("cache", cache);
+    iosMemoryBudget.observeFrame(stats, 1_200);
+    assert.equal(shedCalls, 2);
     resetIosMemoryBudgetForTests();
 });
 

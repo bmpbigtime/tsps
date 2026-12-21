@@ -603,9 +603,11 @@ async function loadCacheFilesSparse(
         persistence.setMemoryBudget(mobileCacheBudgetBytes);
     }
     if (iosMemoryBudgetProfile) {
+        const cacheFloorBytes = Math.floor(iosMemoryBudgetProfile.sparseCacheBytes * 0.75);
         iosMemoryBudget.registerShedder(`js5-cache:${info.name}`, "cache", (requiredBytes) => {
             const resident = persistence.getMemoryStats().residentBytes;
-            const target = Math.max(0, resident - Math.max(0, requiredBytes));
+            const target = Math.max(cacheFloorBytes, resident - Math.max(0, requiredBytes));
+            if (target >= resident) return 0;
             return persistence.trimTo(target);
         });
     }

@@ -78,7 +78,9 @@ const TIERS: Record<IosMemoryTier, TierDefinition> = {
         mapSquareCacheLimit: 48,
         sceneChunkMaxSquares: 1,
         sceneChunkMaxMb: 16,
-        sparseCacheMb: 24,
+        // Keep the known-good 48 MB sparse cache floor; the runtime ledger still bounds it
+        // and this tier shrinks geometry/map window instead.
+        sparseCacheMb: 48,
         maxResidentMaps: 32,
         drawDistanceCap: 8,
         lodThresholdCap: 4,
@@ -88,7 +90,7 @@ const TIERS: Record<IosMemoryTier, TierDefinition> = {
         mapSquareCacheLimit: 64,
         sceneChunkMaxSquares: 1,
         sceneChunkMaxMb: 24,
-        sparseCacheMb: 32,
+        sparseCacheMb: 48,
         maxResidentMaps: 48,
         drawDistanceCap: 12,
         lodThresholdCap: 6,
@@ -98,7 +100,7 @@ const TIERS: Record<IosMemoryTier, TierDefinition> = {
         mapSquareCacheLimit: 128,
         sceneChunkMaxSquares: 2,
         sceneChunkMaxMb: 48,
-        sparseCacheMb: 48,
+        sparseCacheMb: 64,
         maxResidentMaps: 80,
         drawDistanceCap: 16,
         lodThresholdCap: 8,
@@ -114,6 +116,7 @@ const EVAL_INTERVAL_MS = 500;
 const OVER_WINDOWS_TO_REDUCE = 2;
 const UNDER_WINDOWS_TO_RESTORE = 4;
 const UNDER_LIMIT_RATIO = 0.7;
+const SOFT_SHED_HYSTERESIS_BYTES = 8 * IOS_MB;
 
 function bytesForMb(mb: number): number {
     return Math.ceil(mb * IOS_MB);
@@ -244,6 +247,7 @@ export class IosMemoryBudgetController {
     private shedEvents = 0;
     private blockedAllocations = 0;
     private deferredOffscreenLoads = 0;
+    private lastSoftShedTotal = 0;
     private lastStats?: IosMemoryBudgetStats;
     private profileKey = "";
 
@@ -265,6 +269,7 @@ export class IosMemoryBudgetController {
         this.shedEvents = 0;
         this.blockedAllocations = 0;
         this.deferredOffscreenLoads = 0;
+        this.lastSoftShedTotal = 0;
         this.lastStats = undefined;
     }
 
@@ -345,6 +350,7 @@ export class IosMemoryBudgetController {
             }
             return;
         }
+        this.lastSoftShedTotal = 0;
         if (total < profile.softBytes * UNDER_LIMIT_RATIO) {
             this.overWindows = 0;
             this.underWindows++;
@@ -367,12 +373,25 @@ export class IosMemoryBudgetController {
     }
 
     /** Sheds optional caches/offscreen maps until the reported total returns under the soft limit. */
-    enforceSoft(): number {
+    enforceSoft(force: boolean = false): number {
         const profile = this.profile;
         if (!profile) return 0;
-        const needed = this.totalBytes() - profile.softBytes;
-        if (needed <= 0) return 0;
-        return this.shed(needed);
+        const total = this.totalBytes();
+        if (total <= profile.softBytes) {
+            this.lastSoftShedTotal = 0;
+            return 0;
+        }
+        // If shedding could not get under the soft limit (for example visible geometry alone is
+        // over it), do not repeatedly evict the cache as it refills. The scene-scale pressure
+        // path above continues to shrink framebuffers until the total recovers.
+        if (!force && this.lastSoftShedTotal > 0 &&
+            total <= this.lastSoftShedTotal + SOFT_SHED_HYSTERESIS_BYTES) {
+            return 0;
+        }
+        const freed = this.shed(total - profile.softBytes);
+        const after = this.totalBytes();
+        this.lastSoftShedTotal = after > profile.softBytes ? after : 0;
+        return freed;
     }
 
     /**
