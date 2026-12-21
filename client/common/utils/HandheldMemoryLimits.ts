@@ -1,23 +1,23 @@
-import { isHandheldDevice } from "./DeviceUtil";
+import { isIos } from "./DeviceUtil";
 
 /**
- * Handheld-only caps for long-lived audio, UI and sparse-cache memory. iOS WebKit kills a
- * standalone PWA after a few minutes of play when these caches keep growing. Desktop keeps
- * its existing budgets; tests pass `handheld` explicitly.
+ * iOS-only caps for long-lived audio, UI and sparse-cache memory. iOS WebKit kills a
+ * standalone PWA after a few minutes of play when these caches keep growing. Android and
+ * desktop keep their existing budgets; tests pass `ios` explicitly.
  */
 
 export const DESKTOP_ITEM_ICON_TEXTURE_LIMIT = 2048;
 export const HANDHELD_ITEM_ICON_TEXTURE_LIMIT = 256;
 
-export function itemIconTextureLimit(handheld: boolean = isHandheldDevice): number {
-    return handheld ? HANDHELD_ITEM_ICON_TEXTURE_LIMIT : DESKTOP_ITEM_ICON_TEXTURE_LIMIT;
+export function itemIconTextureLimit(ios: boolean = isIos): number {
+    return ios ? HANDHELD_ITEM_ICON_TEXTURE_LIMIT : DESKTOP_ITEM_ICON_TEXTURE_LIMIT;
 }
 
 export const DESKTOP_ITEM_SPRITE_CACHE_LIMIT = 2048;
 export const HANDHELD_ITEM_SPRITE_CACHE_LIMIT = 256;
 
-export function itemSpriteCacheLimit(handheld: boolean = isHandheldDevice): number {
-    return handheld ? HANDHELD_ITEM_SPRITE_CACHE_LIMIT : DESKTOP_ITEM_SPRITE_CACHE_LIMIT;
+export function itemSpriteCacheLimit(ios: boolean = isIos): number {
+    return ios ? HANDHELD_ITEM_SPRITE_CACHE_LIMIT : DESKTOP_ITEM_SPRITE_CACHE_LIMIT;
 }
 
 export interface ModelTextureCacheLimits {
@@ -26,9 +26,9 @@ export interface ModelTextureCacheLimits {
 }
 
 export function modelTextureCacheLimits(
-    handheld: boolean = isHandheldDevice,
+    ios: boolean = isIos,
 ): ModelTextureCacheLimits {
-    return handheld
+    return ios
         ? { maxEntries: 96, maxBytes: 4 * 1024 * 1024 }
         : { maxEntries: Number.POSITIVE_INFINITY, maxBytes: Number.POSITIVE_INFINITY };
 }
@@ -40,9 +40,9 @@ export interface SoundEffectMemoryLimits {
 }
 
 export function soundEffectMemoryLimits(
-    handheld: boolean = isHandheldDevice,
+    ios: boolean = isIos,
 ): SoundEffectMemoryLimits {
-    return handheld
+    return ios
         ? {
               maxCachedEntries: 32,
               maxCachedBytes: 2 * 1024 * 1024,
@@ -61,9 +61,9 @@ export interface MusicSynthMemoryLimits {
 }
 
 export function musicSynthMemoryLimits(
-    handheld: boolean = isHandheldDevice,
+    ios: boolean = isIos,
 ): MusicSynthMemoryLimits {
-    return handheld
+    return ios
         ? { maxPatchCacheEntries: 16, clearSamplesOnStop: true }
         : { maxPatchCacheEntries: 50, clearSamplesOnStop: false };
 }
@@ -71,8 +71,8 @@ export function musicSynthMemoryLimits(
 export const DESKTOP_OVERLAY_CANVAS_TEXTURE_LIMIT = 256;
 export const HANDHELD_OVERLAY_CANVAS_TEXTURE_LIMIT = 64;
 
-export function overlayCanvasTextureLimit(handheld: boolean = isHandheldDevice): number {
-    return handheld
+export function overlayCanvasTextureLimit(ios: boolean = isIos): number {
+    return ios
         ? HANDHELD_OVERLAY_CANVAS_TEXTURE_LIMIT
         : DESKTOP_OVERLAY_CANVAS_TEXTURE_LIMIT;
 }
@@ -83,7 +83,7 @@ export const HANDHELD_SPARSE_CACHE_BUDGET_BYTES =
     HANDHELD_SPARSE_CACHE_BUDGET_MB * 1_048_576;
 
 export function sparseCacheBudgetBytes(
-    handheld: boolean = isHandheldDevice,
+    ios: boolean = isIos,
 ): number | undefined {
-    return handheld ? HANDHELD_SPARSE_CACHE_BUDGET_BYTES : undefined;
+    return ios ? HANDHELD_SPARSE_CACHE_BUDGET_BYTES : undefined;
 }

@@ -1,5 +1,4 @@
 import { isIos, isSafari } from "../common/utils/DeviceUtil";
-import { sparseCacheBudgetBytes } from "../common/utils/HandheldMemoryLimits";
 import { getPerformancePolicy } from "./performance/PerformancePolicy";
 import { iosMemoryBudget } from "./performance/IosMemoryBudget";
 import { getCacheBaseUrl, getCacheListUrl } from "../config/clientEnv";
@@ -598,7 +597,7 @@ async function loadCacheFilesSparse(
     const store = SparseMemoryStore.fromSparseFiles(cacheFiles, presence, dat2);
     const persistence = new Js5Persistence(info.name, dat2Path, dat2, presence);
     const iosMemoryBudgetProfile = getPerformancePolicy().iosMemoryBudget;
-    const mobileCacheBudgetBytes = iosMemoryBudgetProfile?.sparseCacheBytes ?? sparseCacheBudgetBytes();
+    const mobileCacheBudgetBytes = iosMemoryBudgetProfile?.sparseCacheBytes;
     if (mobileCacheBudgetBytes !== undefined) {
         persistence.setMemoryBudget(mobileCacheBudgetBytes);
     }

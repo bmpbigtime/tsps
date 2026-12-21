@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
     checkMobile,
+    isIos,
     isMobileChatKeyboardFocused,
     shouldFreezeViewportForVirtualKeyboard,
 } from "../common/utils/DeviceUtil";
@@ -174,7 +175,7 @@ export function useSafariLandscapeLock(enabled: boolean = true): MobileLandscape
         };
 
         const scheduleApply = (immediate: boolean = false) => {
-            if (immediate) {
+            if (!isIos || immediate) {
                 if (debounceId !== undefined) {
                     clearTimeout(debounceId);
                     debounceId = undefined;

@@ -86,7 +86,14 @@ test("PerformancePolicy applies iOS tier caps and leaves Android/desktop unchang
     const androidHigh = policyFor(PerformanceMode.HIGH, androidPhone);
     assert.equal(androidHigh.iosMemoryBudget, undefined);
     assert.equal(androidHigh.mapSquareCacheLimit, 64, "Android keeps its existing handheld cap");
-    assert.equal(androidHigh.drawDistanceCap, 12);
+    assert.equal(androidHigh.drawDistanceCap, 160, "Android keeps the preset draw distance");
+    assert.equal(androidHigh.lodThresholdCap, 160);
+    assert.equal(androidHigh.hudMaxHz, 0);
+    assert.equal(androidHigh.hudSizeCacheMs, 0);
+    assert.equal(androidHigh.oneMapSquarePerFrame, false);
+    assert.equal(androidHigh.reducedOverlayWork, false);
+    assert.equal(androidHigh.unanimatedPlayerCount, 200);
+    assert.equal(androidHigh.maxPlayersPerMap, Number.POSITIVE_INFINITY);
 
     const desktopHigh = policyFor(PerformanceMode.HIGH, desktop);
     assert.equal(desktopHigh.iosMemoryBudget, undefined);

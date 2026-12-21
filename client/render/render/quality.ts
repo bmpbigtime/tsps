@@ -518,9 +518,9 @@ export function resolveSceneScale(pluginScale: number, hdPercent?: number, debug
     const mobileBaseline = isHandheldDevice && policy.preset !== "low" && canvasScale > RENDER_CONSTANTS.HANDHELD_LOW_CANVAS_SCALE
         ? baseline * (RENDER_CONSTANTS.HANDHELD_LOW_CANVAS_SCALE / canvasScale)
         : baseline;
-    // Only handhelds adapt at runtime; desktop keeps the exact policy scale. On iOS the
+    // Only iOS adapts at runtime; Android and desktop keep the exact policy scale. The
     // total-memory governor also narrows the scene while the ledger is over its soft limit.
-    const effectiveBaseline = isHandheldDevice
+    const effectiveBaseline = isIos
         ? mobileBaseline * getMobileAdaptiveSceneScale() * getIosMemoryBudgetSceneScale()
         : mobileBaseline;
     return hdPercent === undefined ? effectiveBaseline : resolveHdResolutionScale(hdPercent, effectiveBaseline);

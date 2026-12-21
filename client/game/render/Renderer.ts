@@ -1,4 +1,4 @@
-import { getCanvasCssSize, isHandheldDevice } from "../../common/utils/DeviceUtil";
+import { getCanvasCssSize, isIos } from "../../common/utils/DeviceUtil";
 import { recordMobileFrameTime } from "../../render/render/MobileAdaptiveQuality";
 import { observeIosMemoryBudgetFrame } from "../performance/IosMemoryBudget";
 import { RenderStats } from "./RenderStats";
@@ -97,8 +97,8 @@ export abstract class Renderer {
         this.running = true;
         this._nextFrameTimeMs = undefined;
         this._pacingFpsLimit = -1;
-        if (isHandheldDevice) {
-            // A phone in the background is usually suspended by the OS anyway. Running a
+        if (isIos) {
+            // An iPhone in the background is usually suspended by the OS anyway. Running a
             // timeout-paced render loop there only produces throttled one-frame-per-second
             // stalls, huge resume frame gaps and battery drain.
             this._useTimeout = false;
@@ -113,7 +113,7 @@ export abstract class Renderer {
             this._updateVisibilityMode();
             this._scheduleNextFrame();
         }
-        if (this.runInBackground || isHandheldDevice) {
+        if (this.runInBackground || isIos) {
             document.addEventListener("visibilitychange", this._onVisibilityChange);
         }
     }
@@ -147,7 +147,7 @@ export abstract class Renderer {
 
     private _onVisibilityChange = () => {
         if (!this.running) return;
-        if (isHandheldDevice) {
+        if (isIos) {
             const hidden = isDocumentHidden();
             if (hidden) {
                 if (this._pausedForVisibility) return;
@@ -210,7 +210,7 @@ export abstract class Renderer {
         this._useTimeout = this.runInBackground && document.hidden;
     }
 
-    /** Lifecycle hooks for renderers that pause work with the page (handhelds only). */
+    /** Lifecycle hooks for renderers that pause work with the page (iOS only). */
     protected onVisibilityPause(): void {}
     protected onVisibilityResume(): void {}
 
@@ -336,7 +336,7 @@ export abstract class Renderer {
 
             this.renderFrame(time, deltaTime, resized);
 
-            if (isHandheldDevice) {
+            if (isIos) {
                 recordMobileFrameTime(this.stats.frameTime, fpsLimit);
                 observeIosMemoryBudgetFrame(this.stats, performance.now());
             }
@@ -396,7 +396,7 @@ export abstract class Renderer {
     runInBackground: boolean = true;
 
     protected shouldSkipFrame(time: DOMHighResTimeStamp): boolean {
-        if (isHandheldDevice && isDocumentHidden()) {
+        if (isIos && isDocumentHidden()) {
             this.stats.lastFrameTime = time;
             return true;
         }
@@ -432,7 +432,7 @@ export abstract class Renderer {
         if (this._resizeObs) return;
         try {
             this._resizeObs = new ResizeObserver(() => {
-                if (!isHandheldDevice) {
+                if (!isIos) {
                     this.forceResize();
                     return;
                 }

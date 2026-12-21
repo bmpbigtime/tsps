@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import {
-    isHandheldDevice,
+    isIos,
     shouldFreezeViewportForVirtualKeyboard,
 } from "../common/utils/DeviceUtil";
 
@@ -60,7 +60,7 @@ export function useViewportCssVars(): void {
         };
 
         const scheduleApply = (immediate: boolean = false) => {
-            if (!isHandheldDevice || immediate) {
+            if (!isIos || immediate) {
                 if (debounceId !== undefined) {
                     clearTimeout(debounceId);
                     debounceId = undefined;
@@ -79,7 +79,7 @@ export function useViewportCssVars(): void {
         const onViewportEvent = () => scheduleApply(false);
         const onVisibilityChange = () => {
             if (document.visibilityState === "visible" || !document.hidden) {
-                scheduleApply(!isHandheldDevice);
+                scheduleApply(!isIos);
             }
         };
 

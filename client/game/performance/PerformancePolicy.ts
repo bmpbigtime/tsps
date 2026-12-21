@@ -5,7 +5,6 @@ import {
     isHandheldDevice,
     isIos,
 } from "../../common/utils/DeviceUtil";
-import { sparseCacheBudgetBytes } from "../../common/utils/HandheldMemoryLimits";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
 import {
     configureIosMemoryBudget,
@@ -18,7 +17,7 @@ export type PerformanceTier = "low" | "medium" | "high";
 export type PerformancePreset = "auto-mobile" | "low" | "medium" | "high";
 
 export interface PerformanceFacts {
-    /** Phones, tablets and iOS: handheld memory budgets apply. */
+    /** Phones, tablets and iOS: existing mobile layout/preset limits apply. */
     handheld: boolean;
     ios: boolean;
     phone: boolean;
@@ -82,14 +81,13 @@ const LOW_END_PLUGIN_KEY = "lowenddeviceplugin";
 const handheldCaps = {
     workerCount: 1,
     mapSquareCacheLimit: 64,
-    // Keep a phone's resident map window and upload work at the Low footprint even when
-    // Medium/High is selected: four full squares on an iPhone reached ~97 MB of geometry.
-    drawDistanceCap: 12,
-    lodThresholdCap: 6,
     sceneChunkMaxSquares: 1,
     sceneChunkMaxBytes: 24 << 20,
     // Interim until the resource ledger can prove 2x fits at the current canvas size.
     sceneMsaaSamples: 0,
+};
+
+const iosCaps = {
     // The HUD is the largest per-frame JS cost on a phone when not capped.
     hudMaxHz: 25,
     hudSizeCacheMs: 500,
@@ -428,6 +426,7 @@ function buildPolicy(
     const explicitFps = overrides.fpsLimit >= 0 ? overrides.fpsLimit : null;
 
     const handheld = facts.handheld;
+    const ios = iosMemoryBudget !== undefined;
     const workerCount = handheld
         ? Math.min(base.workerCount, handheldCaps.workerCount)
         : base.workerCount;
@@ -437,17 +436,11 @@ function buildPolicy(
               iosMemoryBudget?.mapSquareCacheLimit ?? handheldCaps.mapSquareCacheLimit,
           )
         : base.mapSquareCacheLimit;
-    const drawDistanceCap = handheld
-        ? Math.min(
-              base.drawDistanceCap,
-              iosMemoryBudget?.drawDistanceCap ?? handheldCaps.drawDistanceCap,
-          )
+    const drawDistanceCap = iosMemoryBudget
+        ? Math.min(base.drawDistanceCap, iosMemoryBudget.drawDistanceCap)
         : base.drawDistanceCap;
-    const lodThresholdCap = handheld
-        ? Math.min(
-              base.lodThresholdCap,
-              iosMemoryBudget?.lodThresholdCap ?? handheldCaps.lodThresholdCap,
-          )
+    const lodThresholdCap = iosMemoryBudget
+        ? Math.min(base.lodThresholdCap, iosMemoryBudget.lodThresholdCap)
         : base.lodThresholdCap;
     const sceneChunkMaxSquares = handheld
         ? Math.min(
@@ -464,14 +457,14 @@ function buildPolicy(
     const sceneMsaaSamples = handheld
         ? Math.min(base.sceneMsaaSamples, handheldCaps.sceneMsaaSamples)
         : base.sceneMsaaSamples;
-    // 0 means uncapped in the preset table; a handheld still needs a HUD rate and a size cache.
-    const hudMaxHz = handheld
-        ? (base.hudMaxHz > 0 ? Math.min(base.hudMaxHz, handheldCaps.hudMaxHz) : handheldCaps.hudMaxHz)
+    // 0 means uncapped in the preset table; iOS still needs a HUD rate and a size cache.
+    const hudMaxHz = ios
+        ? (base.hudMaxHz > 0 ? Math.min(base.hudMaxHz, iosCaps.hudMaxHz) : iosCaps.hudMaxHz)
         : base.hudMaxHz;
-    const hudSizeCacheMs = handheld
+    const hudSizeCacheMs = ios
         ? (base.hudSizeCacheMs > 0
-            ? Math.min(base.hudSizeCacheMs, handheldCaps.hudSizeCacheMs)
-            : handheldCaps.hudSizeCacheMs)
+            ? Math.min(base.hudSizeCacheMs, iosCaps.hudSizeCacheMs)
+            : iosCaps.hudSizeCacheMs)
         : base.hudSizeCacheMs;
     // An explicit choice cannot lift an iOS budget above its tier's cap.
     const effectiveExplicitDrawDistance = explicitDrawDistance !== null && iosMemoryBudget
@@ -497,16 +490,16 @@ function buildPolicy(
         cacheRestore: handheld ? false : base.cacheRestore,
         cachePrefetch: handheld ? false : base.cachePrefetch,
         nearbyOnlyMaps: handheld ? true : base.nearbyOnlyMaps,
-        oneMapSquarePerFrame: handheld ? true : base.oneMapSquarePerFrame,
+        oneMapSquarePerFrame: ios ? true : base.oneMapSquarePerFrame,
         hudMaxHz,
         hudSizeCacheMs,
-        unanimatedPlayerCount: handheld
-            ? Math.min(base.unanimatedPlayerCount, handheldCaps.unanimatedPlayerCount)
+        unanimatedPlayerCount: ios
+            ? Math.min(base.unanimatedPlayerCount, iosCaps.unanimatedPlayerCount)
             : base.unanimatedPlayerCount,
-        maxPlayersPerMap: handheld
-            ? Math.min(base.maxPlayersPerMap, handheldCaps.maxPlayersPerMap)
+        maxPlayersPerMap: ios
+            ? Math.min(base.maxPlayersPerMap, iosCaps.maxPlayersPerMap)
             : base.maxPlayersPerMap,
-        reducedOverlayWork: handheld ? true : base.reducedOverlayWork,
+        reducedOverlayWork: ios ? true : base.reducedOverlayWork,
         colorBanding: base.colorBanding,
         autoFogDepthFactor: base.autoFogDepthFactor,
         explicitDrawDistance: effectiveExplicitDrawDistance,
@@ -606,13 +599,13 @@ export interface WorkerPerformancePolicy {
     mapSquareCacheLimit: number;
     sceneChunkMaxSquares: number;
     sceneChunkMaxBytes: number;
-    /** Handheld-only sparse-cache memory cap; undefined keeps the desktop unlimited cache. */
+    /** iOS-only sparse-cache memory cap; undefined keeps the existing unlimited cache. */
     mobileCacheBudgetBytes?: number;
 }
 
 export function getWorkerPerformancePolicy(): WorkerPerformancePolicy {
     const policy = getPerformancePolicy();
-    const mobileCacheBudgetBytes = policy.iosMemoryBudget?.sparseCacheBytes ?? sparseCacheBudgetBytes();
+    const mobileCacheBudgetBytes = policy.iosMemoryBudget?.sparseCacheBytes;
     return {
         mapSquareCacheLimit: policy.mapSquareCacheLimit,
         sceneChunkMaxSquares: policy.sceneChunkMaxSquares,

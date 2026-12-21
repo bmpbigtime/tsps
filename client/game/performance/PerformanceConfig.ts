@@ -20,8 +20,9 @@ export const PerformanceConfig = ConfigGroup("performance", {
             "Auto picks a preset from the device and a small startup GPU probe. Low keeps the scene " +
             "at half resolution, one render worker and 30 FPS, and on a phone draws at no more " +
             "than twice the CSS resolution (softer text, less GPU work). Medium is a balanced desktop preset. " +
-            "High uses the normal desktop resolution and limits. Phone/tablet map-window, cache, HUD and " +
-            "pixel limits apply on every preset, including High. Changing the worker count, cache budgets or map-building mode needs a reload; " +
+            "High uses the normal desktop resolution and limits. On iOS the map-window, cache, HUD and " +
+            "pixel limits apply on every preset, including High; Android and desktop keep their existing limits. " +
+            "Changing the worker count, cache budgets or map-building mode needs a reload; " +
             "scene resolution, draw distance, FPS, AA and HUD limits apply immediately.",
         position: 1,
         enum: {

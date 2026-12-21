@@ -31,6 +31,10 @@ const phone: PerformanceFacts = {
     handheld: true, ios: true, phone: true, coarsePointer: true,
     cores: 4, coresKnown: true, deviceMemoryGb: 4, signature: "caps-phone",
 };
+const android: PerformanceFacts = {
+    handheld: true, ios: false, phone: true, coarsePointer: true,
+    cores: 4, coresKnown: true, deviceMemoryGb: 4, signature: "caps-android",
+};
 const desktop: PerformanceFacts = {
     handheld: false, ios: false, phone: false, coarsePointer: false,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "caps-desktop",
@@ -42,7 +46,7 @@ function policyFor(mode: PerformanceMode, facts: PerformanceFacts) {
     return computePerformancePolicy(config, { facts, probe: false });
 }
 
-test("mobile caps apply to every preset while desktop presets stay unchanged", () => {
+test("iOS caps apply to every preset while Android and desktop stay unchanged", () => {
     for (const mode of [PerformanceMode.LOW, PerformanceMode.MEDIUM, PerformanceMode.HIGH]) {
         const policy = policyFor(mode, phone);
         assert.equal(policy.drawDistanceCap <= 12, true, `${mode} map window cap`);
@@ -54,6 +58,17 @@ test("mobile caps apply to every preset while desktop presets stay unchanged", (
         assert.equal(policy.unanimatedPlayerCount <= 25, true, `${mode} animated player cap`);
         assert.equal(policy.maxPlayersPerMap <= 32, true, `${mode} map player cap`);
     }
+    const androidHigh = policyFor(PerformanceMode.HIGH, android);
+    assert.equal(androidHigh.iosMemoryBudget, undefined);
+    assert.equal(androidHigh.drawDistanceCap, 160, "Android High keeps its preset draw distance");
+    assert.equal(androidHigh.lodThresholdCap, 160);
+    assert.equal(androidHigh.oneMapSquarePerFrame, false);
+    assert.equal(androidHigh.hudMaxHz, 0);
+    assert.equal(androidHigh.hudSizeCacheMs, 0);
+    assert.equal(androidHigh.reducedOverlayWork, false);
+    assert.equal(androidHigh.unanimatedPlayerCount, 200);
+    assert.equal(androidHigh.maxPlayersPerMap, Number.POSITIVE_INFINITY);
+
     const desktopHigh = policyFor(PerformanceMode.HIGH, desktop);
     assert.equal(desktopHigh.drawDistanceCap, 160);
     assert.equal(desktopHigh.lodThresholdCap, 160);
@@ -65,7 +80,7 @@ test("mobile caps apply to every preset while desktop presets stay unchanged", (
     assert.equal(desktopHigh.maxPlayersPerMap, Number.POSITIVE_INFINITY);
 });
 
-test("handheld memory helper caps are lower and desktop limits are unchanged", () => {
+test("iOS memory helper caps are lower and Android/desktop limits are unchanged", () => {
     assert.ok(itemIconTextureLimit(true) < itemIconTextureLimit(false));
     assert.ok(itemSpriteCacheLimit(true) < itemSpriteCacheLimit(false));
     assert.ok(overlayCanvasTextureLimit(true) < overlayCanvasTextureLimit(false));
@@ -113,7 +128,7 @@ test("sparse dat2 evicts least-recently-used chunks and reports evictions", () =
     assert.equal(dat2.hasRange(chunkBytes, 1), false, "the evicted chunk reports a miss for refetch");
 });
 
-test("audio decoded cache is LRU and byte-bounded on handheld limits", () => {
+test("audio decoded cache is LRU and byte-bounded on iOS limits", () => {
     const raw = (length: number) => ({
         sampleRate: 22050,
         samples: new Int8Array(length),
@@ -173,7 +188,7 @@ test("mobile adaptive scene quality reduces on sustained slow frames and recover
         t += 50;
         recordMobileFrameTime(50, 60, t);
     }
-    assert.ok(getMobileAdaptiveSceneScale() < 1, "slow frame time reduces the handheld scene scale");
+    assert.ok(getMobileAdaptiveSceneScale() < 1, "slow frame time reduces the iOS scene scale");
     assert.ok(getMobileAdaptiveSceneScale() >= 0.5, "the adaptive scale has a floor");
 
     resetMobileAdaptiveQuality();
@@ -188,7 +203,7 @@ test("mobile adaptive scene quality reduces on sustained slow frames and recover
     resetMobileAdaptiveQuality();
 });
 
-test("handheld music synth clears worklet samples on stop; desktop keeps them", () => {
+test("iOS music synth clears worklet samples on stop; desktop keeps them", () => {
     const messages: any[] = [];
     const workletNode = {
         port: { postMessage(message: unknown) { messages.push(message); } },
@@ -212,4 +227,4 @@ test("handheld music synth clears worklet samples on stop; desktop keeps them", 
     assert.deepEqual(messages.map((message) => message.type), ["stopAll"]);
 });
 
-console.log("mobile handheld caps: policy, memory helpers, eviction and audio cleanup");
+console.log("iOS handheld caps: policy, memory helpers, eviction and audio cleanup");
