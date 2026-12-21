@@ -1,4 +1,5 @@
 import { ConfigGroup, ConfigItem } from "@runelite/client/config/ConfigItem";
+import { isIos } from "../../common/utils/DeviceUtil";
 
 /** The saved graphics preset. Auto resolves from the device; the rest are explicit. */
 export enum PerformanceMode {
@@ -76,6 +77,7 @@ export const PerformanceConfig = ConfigGroup("performance", {
     }),
     iosMemoryProfile: ConfigItem({
         name: "iOS memory profile",
+        hidden: !isIos,
         description:
             "Total memory budget used only on iPhone/iPad. Auto picks a tier from the device's " +
             "visible hardware facts; Constrained, Standard or High overrides it. Ignored on " +

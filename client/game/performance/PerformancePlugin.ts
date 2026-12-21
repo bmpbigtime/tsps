@@ -37,7 +37,7 @@ export class PerformancePlugin extends Plugin {
         name: "Performance",
         description:
             "One graphics preset for low-end PCs: Auto, Low, Medium or High, with scene-resolution, " +
-            "draw-distance and FPS overrides. Mobile memory limits still apply on High.",
+            "draw-distance and FPS overrides. On iOS, memory and mobile limits still apply on High.",
         tags: ["graphics", "performance", "fps", "low detail", "mobile"],
         enabledByDefault: true,
         toggleable: false,
