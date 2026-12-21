@@ -1,3 +1,4 @@
+import { recorder } from "../../../common/debug/FrameRecorder";
 import { GearVisualRegistry } from "../../../custom/items/GearVisualRegistry";
 import { syncSceneryDetail } from "../../SceneryPolicy";
 import { hintArrow } from "../../../game/HintArrow";
@@ -253,11 +254,7 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
         host._frameIndices = 0;
         host._frameBatches = 0;
         const showDebugTimer = host.osrsClient.inputManager.isKeyDown("KeyY");
-        const profileGpuTimer = profiler.enabled;
-
-        if (showDebugTimer || profileGpuTimer) {
-            host.timer.start();
-        }
+        const profileGpuTimer = profiler.enabled || !!recorder;
 
         const frameCount = host.stats.frameCount;
 
@@ -486,6 +483,10 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
             return;
         }
 
+        if (showDebugTimer || profileGpuTimer) {
+            host.timer.start();
+        }
+
         if (resized) {
             host.resolutionUni[0] = host.app.width;
             host.resolutionUni[1] = host.app.height;
@@ -571,6 +572,7 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
                 playerSquareReady,
                 performance.now(),
             );
+        recorder?.set("held", Number(holdScene));
         // keep CS2-visible viewport zoom in sync with the viewport widget size
         // (Client.viewportZoom; i.e., Rasterizer3D.get3dZoom()) so scripts and widget models scale correctly.
         try {
@@ -660,6 +662,7 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
         host.frameFogHeight = fogEnd > 0 ? fogOptions.fogHeight : 0;
         const fogBaseHeight = host.frameFogHeight > 0
             ? host.sampleHeightAtExactPlane(playerX, playerZ, host.getPlayerBasePlane()) : 0;
+        host.frameFogBaseHeight = fogBaseHeight;
 
         // Update scene uniform buffer
         profiler.startPhase("sceneUbo");
@@ -739,6 +742,7 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
             sceneFramebufferViewport.height,
         );
         if (!holdScene) {
+            recorder?.mark("beforeScene");
             host.osrsClient.clientPlugins.beforeSceneRender(host, () => {
                 host.renderOpaqueActorPass(playerDataTextureIndex, playerDataTexture);
                 host.renderTransparentNpcPass(npcDataTextureIndex, npcDataTexture);
@@ -1428,35 +1432,40 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
             if (!host.uiHidden) {
                 // Reset the per-actor 2D element offsets before this frame's draws.
                 host.actor2dStacks.clear();
-                host.overlayManager?.update({
-                    time,
-                    delta: deltaTime,
-                    resolution: { width: host.app.width, height: host.app.height },
-                    state: {
-                        hoverEnabled: !!host.osrsClient.hoverOverlayEnabled,
-                        hoverTile: undefined,
-                        playerLevel,
-                        playerRawLevel,
-                        destTile: undefined,
-                        clientTickPhase: host.clientTickPhase,
-                        playerFrameCount,
-                        playerFreezeFrame: host.playerFreezeFrame,
-                        playerFixedFrame: host.playerFixedFrame,
-                        playerFrameHeightTiles: playerFrameHeights,
-                        playerDefaultHeightTiles,
-                        playerWorldX,
-                        playerWorldZ,
-                        hitsplats,
-                        healthBars: healthBars.length > 0 ? healthBars : undefined,
-                        overheadTexts: overheadTexts.length > 0 ? overheadTexts : undefined,
-                        overheadPrayers: overheadPrayers.length > 0 ? overheadPrayers : undefined,
-                        groundItems: groundOverlayEntries,
-                        gameCycle: clientCycle | 0,
-                        actor2dStacks: host.actor2dStacks,
-                        // spotAnimations removed
-                    },
-                    helpers: host.getOverlayHelpers(),
-                });
+                // Reuse the scene-pass args (drawSceneTileOverlays has already run this frame)
+                // instead of allocating a fresh args/state/resolution tree every frame.
+                const args = host.ensureOverlayUpdateArgs(true);
+                args.time = time;
+                args.delta = deltaTime;
+                args.resolution.width = host.app.width;
+                args.resolution.height = host.app.height;
+                const state = args.state;
+                state.hoverEnabled = !!host.osrsClient.hoverOverlayEnabled;
+                state.hoverTile = undefined;
+                state.playerLevel = playerLevel;
+                state.playerRawLevel = playerRawLevel;
+                state.destTile = undefined;
+                state.currentTile = undefined;
+                state.tileHighlights = undefined;
+                state.headingIndicator = undefined;
+                state.clientTickPhase = host.clientTickPhase;
+                state.playerFrameCount = playerFrameCount;
+                state.playerFreezeFrame = host.playerFreezeFrame;
+                state.playerFixedFrame = host.playerFixedFrame;
+                state.playerFrameIndex = undefined;
+                state.playerFrameHeightTiles = playerFrameHeights;
+                state.playerDefaultHeightTiles = playerDefaultHeightTiles;
+                state.playerWorldX = playerWorldX;
+                state.playerWorldZ = playerWorldZ;
+                state.actorServerTiles = undefined;
+                state.hitsplats = hitsplats;
+                state.healthBars = healthBars.length > 0 ? healthBars : undefined;
+                state.overheadTexts = overheadTexts.length > 0 ? overheadTexts : undefined;
+                state.overheadPrayers = overheadPrayers.length > 0 ? overheadPrayers : undefined;
+                state.groundItems = groundOverlayEntries;
+                state.gameCycle = clientCycle | 0;
+                state.actor2dStacks = host.actor2dStacks;
+                host.overlayManager?.update(args);
                 if (!holdScene) host.overlayManager?.draw(RenderPhase.ToFrameTexture, effectiveSceneViewport);
             }
         } catch {}
@@ -1838,6 +1847,13 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
         const untrackedPassIndices = Math.max(0, host._frameIndices - trackedPassIndices);
         const untrackedPassBatches = Math.max(0, host._frameBatches - trackedPassBatches);
 
+        if (recorder) {
+            recorder.set("mapsApplied", mapApplyCount);
+            recorder.set("distance", host.getFrameRenderDistanceTiles());
+            recorder.set("msaa", host.msaaSamplesRequested);
+            recorder.set("triangles", host.stats.trianglesSubmitted);
+            recorder.set("batches", host.stats.drawBatches);
+        }
         // Record stats for profiler
         profiler.recordDrawCall(host.stats.drawBatches | 0, host.stats.trianglesSubmitted);
         profiler.recordGauge("visibleMaps", host.stats.visibleMaps);

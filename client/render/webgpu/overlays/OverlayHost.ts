@@ -169,6 +169,9 @@ export class OverlayHost {
     readonly cachedObjIds = new Set<string>();
     readonly cachedNpcIds = new Set<number>();
     readonly cachedPlayerIds = new Set<number>();
+    readonly cachedWorldEntityIds = new Set<number>();
+    readonly cachedStackedTileOwners = new Map<number, number>();
+    readonly cachedClanMemberNames = new Set<string>();
     cachedCssEventResult = { clientX: 0, clientY: 0 };
     cachedCanvasRect: DOMRect | null = null;
     cachedCanvasRectFrame = -1;
@@ -258,6 +261,11 @@ export class OverlayHost {
             this.renderer.worldEntityForMap(map as unknown as WebGPUMapSquare)?.transform;
         this.sceneRaycaster.deckToWorldProvider = (entityIndex, fineX, fineY) =>
             projectDeckToWorld(this.renderer, entityIndex, fineX, fineY);
+        this.sceneRaycaster.fogShapeProvider = () => ({
+            fogEnd: this.renderer.frameFogEnd,
+            fogHeight: this.renderer.frameFogHeight,
+            fogBaseHeight: this.renderer.frameFogBaseHeight,
+        });
         this.sceneRaycaster.npcHeightProvider = (npcTypeId) => this.getNpcDefaultHeight(npcTypeId);
         this.sceneRaycaster.npcTrianglesProvider = (ecsId, serverId) =>
             this.buildNpcModelHighlightTriangles({

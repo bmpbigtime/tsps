@@ -1,3 +1,4 @@
+import { recorder } from "../../common/debug/FrameRecorder";
 import type { Cs2Vm, ScriptEvent } from "../../rs/cs2/Cs2Vm";
 import { createScriptEvent } from "../../rs/cs2/Cs2Vm";
 import type { WidgetManager } from "../../widgets/WidgetManager";
@@ -56,6 +57,12 @@ export class WidgetTransmitProcessor {
     /** Whether the fade now mounted has had its timer held, so it ends later than the server thinks. */
     private fadeDelayed = false;
     private heldFadeClose: { targetUid: number; close: () => void } | undefined;
+    // Reused across transmit passes (they run synchronously and queue events, never re-enter).
+    private readonly visitedNodes = new Set<number>();
+    private readonly visibleNodes: any[] = [];
+    private readonly queuedTransmitKeys = new Set<string>();
+    private readonly invRefreshGroups = new Set<number>();
+    private readonly transmitStack: any[] = [];
 
     constructor(private readonly deps: WidgetTransmitProcessorDeps) {}
 
@@ -88,13 +95,16 @@ export class WidgetTransmitProcessor {
         if (!cs2Vm) return;
         const widgetManager = this.deps.getWidgetManager();
         if (!widgetManager) return;
+        recorder?.push("tooltipMs");
         for (const node of this.mouseFollowingTimers) {
             if (!widgetManager.isTimerWidgetActive(node)) continue;
             const event = createTimerEvent(node);
             if (event && MOUSE_FOLLOWING_TIMERS.has(event.args[0] as number)) {
+                recorder?.add("tooltipRuns", 1);
                 cs2Vm.runScriptEvent(event);
             }
         }
+        recorder?.pop();
     }
 
     /** A server open at `targetUid` replaces whatever was there, and any close still waiting for it. */
@@ -169,11 +179,16 @@ export class WidgetTransmitProcessor {
             return;
         }
 
-        const visited = new Set<number>();
-        const visibleNodes: any[] = [];
-        const queuedTransmitKeys = new Set<string>();
-        const invRefreshGroupsAfterVarTransmit = new Set<number>();
-        const stack: any[] = [];
+        const visited = this.visitedNodes;
+        const visibleNodes = this.visibleNodes;
+        const queuedTransmitKeys = this.queuedTransmitKeys;
+        const invRefreshGroupsAfterVarTransmit = this.invRefreshGroups;
+        const stack = this.transmitStack;
+        visited.clear();
+        visibleNodes.length = 0;
+        queuedTransmitKeys.clear();
+        invRefreshGroupsAfterVarTransmit.clear();
+        stack.length = 0;
         for (const r of allRoots) if (r) stack.push(r);
 
         for (const [containerUid, parent] of widgetManager.interfaceParents) {

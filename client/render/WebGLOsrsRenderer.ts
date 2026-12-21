@@ -523,6 +523,7 @@ export class WebGLOsrsRenderer extends GameRenderer<WebGLMapSquare> {
     shaderFxHeight = 0;
     frameFogEnd = -1;
     frameFogHeight = 0;
+    frameFogBaseHeight = 0;
     // UI overlays
     public overlayManager?: OverlayManager;
     public gfxManager?: GfxManager;
@@ -662,6 +663,9 @@ export class WebGLOsrsRenderer extends GameRenderer<WebGLMapSquare> {
     public cachedObjIds: Set<string> = new Set();
     public cachedNpcIds: Set<number> = new Set();
     public cachedPlayerIds: Set<number> = new Set(); // For player deduplication
+    public cachedWorldEntityIds: Set<number> = new Set();
+    public cachedStackedTileOwners: Map<number, number> = new Map();
+    public cachedClanMemberNames: Set<string> = new Set();
     // OSRS X-ray menu: track sub-tile positions where entities were found
     // Key format: (x << 16) | y where x,y are sub-tile coordinates
     public cachedXRayPositions: Set<number> = new Set();
@@ -876,6 +880,9 @@ export class WebGLOsrsRenderer extends GameRenderer<WebGLMapSquare> {
             this.getWorldEntityTransformForMap(map);
         this.sceneRaycaster.deckToWorldProvider = (entityIndex, fineX, fineY) =>
             this.projectDeckToWorld(entityIndex, fineX, fineY);
+        this.sceneRaycaster.fogShapeProvider = () => ({
+            fogEnd: this.frameFogEnd, fogHeight: this.frameFogHeight, fogBaseHeight: this.frameFogBaseHeight,
+        });
         this.sceneRaycaster.npcHeightProvider = (npcTypeId) => this.getNpcDefaultHeight(npcTypeId);
         this.sceneRaycaster.npcTrianglesProvider = (ecsId, serverId) =>
             this.buildNpcModelHighlightTriangles({
