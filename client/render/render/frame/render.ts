@@ -173,6 +173,7 @@ import { InteractType } from "../../InteractType";
 import { profiler } from "../../PerformanceProfiler";
 import { PlayerChatheadFactory } from "../../PlayerChatheadFactory";
 import { fogSettings, resolveFogRange, resolveMapLoadingPadding, smoothBandingEnabled } from "../../RenderDistancePolicy";
+import { getPerformancePolicy } from "../../../game/performance/PerformancePolicy";
 import { WebGLMapSquare } from "../../WebGLMapSquare";
 import { WorldEntityAnimator } from "../../WorldEntityAnimator";
 import { SceneBuffer } from "../../buffer/SceneBuffer";
@@ -631,6 +632,7 @@ export function render(host: WebGLOsrsRendererHost, time: number, deltaTime: num
             renderDistance,
             host.osrsClient.editorRenderDistance === undefined
                 ? host.osrsClient.clientPlugins.scenerySettings()?.retainReducedSceneryUntil : undefined,
+            getPerformancePolicy().mapViewMarginTiles,
         );
         syncSceneryDetail(host);
         host.syncStreamGenerationFromMapManager();

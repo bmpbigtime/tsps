@@ -467,6 +467,8 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
             ClientState.baseX, ClientState.baseY,
             resolveMapLoadingPadding(client, MapManager.getSceneryPadding(distance)),
             distance,
+            undefined,
+            getPerformancePolicy().mapViewMarginTiles,
         );
     }
 

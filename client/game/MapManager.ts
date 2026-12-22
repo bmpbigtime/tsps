@@ -121,6 +121,8 @@ export class MapManager<T extends MapSquare> {
     private viewX = 0;
     private viewZ = 0;
     private viewRangeTiles = -1;
+    /** Padding added to the view distance when deciding if a map square is resident. */
+    private viewMarginTiles: number = CHUNK_SIZE;
 
     // Target streaming grid (what we are currently loading toward).
     gridMapCount: number = 0;
@@ -692,7 +694,7 @@ export class MapManager<T extends MapSquare> {
         const x = (mapId >> 8) * Scene.MAP_SQUARE_SIZE + 32;
         const z = (mapId & 0xff) * Scene.MAP_SQUARE_SIZE + 32;
         return Math.max(Math.abs(this.viewX - x) - 32, Math.abs(this.viewZ - z) - 32, 0) <=
-            range + CHUNK_SIZE;
+            range + this.viewMarginTiles;
     }
 
     private commitTargetGridAsActive(): void {
@@ -755,7 +757,11 @@ export class MapManager<T extends MapSquare> {
         expandedMapLoading?: number,
         streamRangeTiles?: number,
         retainReducedSceneryUntil?: number,
+        viewMarginTiles: number = CHUNK_SIZE,
     ): void {
+        this.viewMarginTiles = Number.isFinite(viewMarginTiles)
+            ? Math.max(0, Math.min(CHUNK_SIZE, Math.floor(viewMarginTiles)))
+            : CHUNK_SIZE;
         // In instance mode, skip grid rebuild entirely — only render the instance scene
         if (ClientState.inInstance) {
             if (this.retainedSceneryMapIds.size > 0) this.releaseRetainedScenery();
@@ -1064,6 +1070,7 @@ export class MapManager<T extends MapSquare> {
 
     cleanUp(): void {
         this.viewJumped = false;
+        this.viewMarginTiles = CHUNK_SIZE;
         this.gridRevision = 0;
         this.currentMapX = -1;
         this.currentMapY = -1;

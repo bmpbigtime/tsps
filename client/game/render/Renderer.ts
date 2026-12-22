@@ -337,7 +337,14 @@ export abstract class Renderer {
             this.renderFrame(time, deltaTime, resized);
 
             if (isIos) {
-                recordMobileFrameTime(this.stats.frameTime, fpsLimit);
+                // The display (or Low Power Mode) can run at a lower cadence than the configured
+                // cap. Judge the frame budget against the cadence the device can actually deliver,
+                // or a 30 Hz phone under a 60 FPS cap drains the scene resolution to its floor.
+                const measuredHz = this.stats.estimatedRefreshHz;
+                const adaptiveFps = fpsLimit > 0
+                    ? (measuredHz > 1 ? Math.min(fpsLimit, measuredHz) : fpsLimit)
+                    : (measuredHz > 1 ? measuredHz : 0);
+                recordMobileFrameTime(this.stats.frameTime, adaptiveFps);
                 observeIosMemoryBudgetFrame(this.stats, performance.now());
             }
 

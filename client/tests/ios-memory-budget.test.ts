@@ -29,6 +29,11 @@ const iosModern: PerformanceFacts = {
     handheld: true, ios: true, phone: true, coarsePointer: true,
     cores: 8, coresKnown: true, deviceMemoryGb: 8, signature: "ios-phone-8c-8gb",
 };
+// iPhone 13: six cores, no Device Memory API value on iOS Safari.
+const iosIphone13: PerformanceFacts = {
+    handheld: true, ios: true, phone: true, coarsePointer: true,
+    cores: 6, coresKnown: true, signature: "ios-iphone13-4gb",
+};
 const androidPhone: PerformanceFacts = {
     handheld: true, ios: false, phone: true, coarsePointer: true,
     cores: 4, coresKnown: true, deviceMemoryGb: 4, signature: "android-phone-4c-4gb",
@@ -113,6 +118,16 @@ test("PerformancePolicy applies iOS tier caps and leaves Android/desktop unchang
     assert.equal(forcedHigh.iosMemoryBudget?.tier, "high");
     assert.equal(forcedHigh.iosMemoryBudget?.source, "override");
     assert.equal(forcedHigh.iosMemoryBudget?.sparseCacheBytes, 64 * IOS_MB);
+
+    const iphone13 = policyFor(PerformanceMode.LOW, iosIphone13);
+    assert.equal(iphone13.iosMemoryBudget!.tier, "standard");
+    assert.equal(iphone13.drawDistanceCap, 8,
+        "iPhone 13 keeps an 8-tile view so a corner cannot retain four full 64-tile squares");
+    assert.equal(iphone13.mapViewMarginTiles, 1);
+    assert.equal(iphone13.iosMemoryBudget!.sceneChunkMaxBytes, 16 * IOS_MB);
+    assert.equal(iphone13.iosMemoryBudget!.totalBytes, 176 * IOS_MB);
+    assert.equal(desktopHigh.mapViewMarginTiles, 8, "desktop keeps its 8-tile streaming margin");
+    assert.equal(androidHigh.mapViewMarginTiles, 8, "Android keeps its 8-tile streaming margin");
 });
 
 test("ledger admits/evicts optional memory and sheds before lowering scene scale", () => {
@@ -214,6 +229,49 @@ test("soft shedding does not repeatedly evict cache when geometry alone keeps to
     iosMemoryBudget.observeFrame(stats, 1_200);
     assert.equal(shedCalls, 2);
     resetIosMemoryBudgetForTests();
+});
+
+test("geometry over its category cap sheds optional cache even when the total is under the soft limit", () => {
+    resetIosMemoryBudgetForTests();
+    const profile = buildIosMemoryBudgetProfile("standard", "override");
+    _setIosMemoryBudgetProfileForTests(profile);
+    let cache = 24 * IOS_MB;
+    let shedCalls = 0;
+    iosMemoryBudget.setUsage("geometry", profile.categoryCaps.geometry + 12 * IOS_MB);
+    iosMemoryBudget.setUsage("cache", cache);
+    iosMemoryBudget.registerShedder("cache-test", "cache", (requiredBytes) => {
+        shedCalls++;
+        const freed = Math.min(cache, requiredBytes);
+        cache -= freed;
+        return freed;
+    });
+    const stats = {
+        geometryGpuBytes: profile.categoryCaps.geometry + 12 * IOS_MB,
+        loadedMaps: 3, width: 0, height: 0, sceneWidth: 0, sceneHeight: 0,
+    };
+    assert.ok(iosMemoryBudget.totalBytes() < profile.softBytes, "test setup stays under the total soft cap");
+    iosMemoryBudget.observeFrame(stats, 0);
+    assert.equal(shedCalls, 1, "geometry over its share still requests optional memory");
+    assert.ok(cache < 24 * IOS_MB);
+    assert.equal(iosMemoryBudget.shouldDeferOffscreenMapLoad(), true,
+        "offscreen preloads wait while geometry is over its category cap");
+    resetIosMemoryBudgetForTests();
+});
+
+test("iOS map streaming margin keeps neighboring full squares out until they are nearly in view", () => {
+    const manager = new MapManager(4, () => {});
+    const camera = { getPosX: () => 3212, getPosZ: () => 3382 } as any;
+    manager.update(3212, 3382, camera, 0, 1, -1, -1, 0, 8, undefined, 1);
+    assert.equal((manager as any).isMapWithin(getMapSquareId(49, 52), 8), false,
+        "the west square is 12 tiles away, beyond the 8 + 1 margin");
+    assert.equal((manager as any).isMapWithin(getMapSquareId(50, 53), 8), false,
+        "the north square at 10 tiles is outside the 8-tile view and is not resident");
+    manager.update(3212, 3383, camera, 1, 1, -1, -1, 0, 8, undefined, 1);
+    assert.equal((manager as any).isMapWithin(getMapSquareId(50, 53), 8), true,
+        "one tile of lead loads the north square as its edge enters the view");
+    manager.update(3212, 3382, camera, 2, 1, -1, -1, 0, 8);
+    assert.equal((manager as any).isMapWithin(getMapSquareId(49, 52), 8), true,
+        "without the iOS policy margin the desktop 8-tile padding still applies");
 });
 
 test("ledger is a no-op outside iOS", () => {

@@ -45,6 +45,8 @@ export interface IosMemoryBudgetProfile {
     maxResidentMaps: number;
     drawDistanceCap: number;
     lodThresholdCap: number;
+    /** Extra tiles beyond the render distance that still count as visible for map streaming. */
+    mapViewMarginTiles: number;
 }
 
 export const IOS_MB = 1_048_576;
@@ -68,13 +70,14 @@ interface TierDefinition {
     maxResidentMaps: number;
     drawDistanceCap: number;
     lodThresholdCap: number;
+    mapViewMarginTiles: number;
 }
 
 // Tiers are deliberately conservative for iOS WebKit, where the OS ceiling is unknown.
 // The high tier still gives recent Pro/iPad hardware room well above the constrained phone.
 const TIERS: Record<IosMemoryTier, TierDefinition> = {
     constrained: {
-        totalMb: 160,
+        totalMb: 144,
         mapSquareCacheLimit: 48,
         sceneChunkMaxSquares: 1,
         sceneChunkMaxMb: 16,
@@ -84,19 +87,25 @@ const TIERS: Record<IosMemoryTier, TierDefinition> = {
         maxResidentMaps: 32,
         drawDistanceCap: 8,
         lodThresholdCap: 4,
+        // A dense Lumbridge square is 15-34 MB of GPU geometry. Keeping an 8-tile streaming
+        // margin on top of the view made four full squares (up to 85 MB) resident on an
+        // iPhone 13. Keep at most one tile of lead; a neighbor streams when the view reaches it.
+        mapViewMarginTiles: 1,
     },
     standard: {
-        totalMb: 240,
+        totalMb: 176,
         mapSquareCacheLimit: 64,
         sceneChunkMaxSquares: 1,
-        sceneChunkMaxMb: 24,
+        sceneChunkMaxMb: 16,
         sparseCacheMb: 48,
         maxResidentMaps: 48,
-        drawDistanceCap: 12,
+        // The trace's standard-tier iPhone 13 kept 12 tiles of view and four full map squares.
+        drawDistanceCap: 8,
         lodThresholdCap: 6,
+        mapViewMarginTiles: 1,
     },
     high: {
-        totalMb: 384,
+        totalMb: 256,
         mapSquareCacheLimit: 128,
         sceneChunkMaxSquares: 2,
         sceneChunkMaxMb: 48,
@@ -104,6 +113,7 @@ const TIERS: Record<IosMemoryTier, TierDefinition> = {
         maxResidentMaps: 80,
         drawDistanceCap: 16,
         lodThresholdCap: 8,
+        mapViewMarginTiles: 2,
     },
 };
 
@@ -167,6 +177,7 @@ export function buildIosMemoryBudgetProfile(
         maxResidentMaps: def.maxResidentMaps,
         drawDistanceCap: def.drawDistanceCap,
         lodThresholdCap: def.lodThresholdCap,
+        mapViewMarginTiles: def.mapViewMarginTiles,
     };
 }
 
@@ -330,7 +341,8 @@ export class IosMemoryBudgetController {
         const profile = this.profile;
         if (!profile) return;
         const total = this.totalBytes();
-        if (total > profile.softBytes) {
+        const geometryOver = this.usage.geometry - profile.categoryCaps.geometry;
+        if (total > profile.softBytes || geometryOver > 0) {
             this.overWindows++;
             this.underWindows = 0;
             this.enforceSoft();
@@ -372,25 +384,29 @@ export class IosMemoryBudgetController {
         this.underWindows = 0;
     }
 
-    /** Sheds optional caches/offscreen maps until the reported total returns under the soft limit. */
+    /** Sheds optional caches/offscreen maps until the reported total and geometry fit their limits. */
     enforceSoft(force: boolean = false): number {
         const profile = this.profile;
         if (!profile) return 0;
         const total = this.totalBytes();
-        if (total <= profile.softBytes) {
+        const totalOver = total - profile.softBytes;
+        const geometryOver = this.usage.geometry - profile.categoryCaps.geometry;
+        const pressure = Math.max(totalOver, geometryOver);
+        if (pressure <= 0) {
             this.lastSoftShedTotal = 0;
             return 0;
         }
-        // If shedding could not get under the soft limit (for example visible geometry alone is
+        // If shedding could not relieve pressure (for example visible geometry alone is
         // over it), do not repeatedly evict the cache as it refills. The scene-scale pressure
         // path above continues to shrink framebuffers until the total recovers.
         if (!force && this.lastSoftShedTotal > 0 &&
             total <= this.lastSoftShedTotal + SOFT_SHED_HYSTERESIS_BYTES) {
             return 0;
         }
-        const freed = this.shed(total - profile.softBytes);
+        const freed = this.shed(Math.max(0, pressure));
         const after = this.totalBytes();
-        this.lastSoftShedTotal = after > profile.softBytes ? after : 0;
+        const afterPressure = Math.max(after - profile.softBytes, this.usage.geometry - profile.categoryCaps.geometry);
+        this.lastSoftShedTotal = afterPressure > 0 ? after : 0;
         return freed;
     }
 
@@ -477,7 +493,8 @@ export class IosMemoryBudgetController {
     shouldDeferOffscreenMapLoad(): boolean {
         const profile = this.profile;
         if (!profile) return false;
-        const defer = this.totalBytes() >= profile.softBytes;
+        const defer = this.totalBytes() >= profile.softBytes ||
+            this.usage.geometry >= profile.categoryCaps.geometry;
         if (defer) this.deferredOffscreenLoads++;
         return defer;
     }
@@ -513,6 +530,7 @@ export class IosMemoryBudgetController {
                       maxResidentMaps: profile.maxResidentMaps,
                       drawDistanceCap: profile.drawDistanceCap,
                       lodThresholdCap: profile.lodThresholdCap,
+                      mapViewMarginTiles: profile.mapViewMarginTiles,
                   }
                 : undefined,
             usageBytes: { ...this.usage },

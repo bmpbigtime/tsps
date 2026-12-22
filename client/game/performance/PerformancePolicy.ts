@@ -58,6 +58,8 @@ export interface PerformancePolicy {
     nearbyOnlyMaps: boolean;
     /** Apply one map square per frame instead of a 4 ms budget. */
     oneMapSquarePerFrame: boolean;
+    /** Extra tiles beyond the view distance that keep a map square resident (8 = desktop). */
+    mapViewMarginTiles: number;
     /** 0 = redraw as often as the frame rate. */
     hudMaxHz: number;
     /** 0 = measure the overlay size every frame. */
@@ -491,6 +493,7 @@ function buildPolicy(
         cachePrefetch: handheld ? false : base.cachePrefetch,
         nearbyOnlyMaps: handheld ? true : base.nearbyOnlyMaps,
         oneMapSquarePerFrame: ios ? true : base.oneMapSquarePerFrame,
+        mapViewMarginTiles: iosMemoryBudget?.mapViewMarginTiles ?? 8,
         hudMaxHz,
         hudSizeCacheMs,
         unanimatedPlayerCount: ios
