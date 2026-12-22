@@ -6,12 +6,18 @@ import {
     isIos,
 } from "../../common/utils/DeviceUtil";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
+import {
+    configureIosMemoryBudget,
+    resolveIosMemoryBudget,
+    type IosMemoryBudgetProfile,
+    type IosMemoryOverride,
+} from "./IosMemoryBudget";
 
 export type PerformanceTier = "low" | "medium" | "high";
 export type PerformancePreset = "auto-mobile" | "low" | "medium" | "high";
 
 export interface PerformanceFacts {
-    /** Phones, tablets and iOS: handheld memory budgets apply. */
+    /** Phones, tablets and iOS: existing mobile layout/preset limits apply. */
     handheld: boolean;
     ios: boolean;
     phone: boolean;
@@ -52,6 +58,8 @@ export interface PerformancePolicy {
     nearbyOnlyMaps: boolean;
     /** Apply one map square per frame instead of a 4 ms budget. */
     oneMapSquarePerFrame: boolean;
+    /** Extra tiles beyond the view distance that keep a map square resident (8 = desktop). */
+    mapViewMarginTiles: number;
     /** 0 = redraw as often as the frame rate. */
     hudMaxHz: number;
     /** 0 = measure the overlay size every frame. */
@@ -61,10 +69,12 @@ export interface PerformancePolicy {
     reducedOverlayWork: boolean;
     colorBanding: number;
     autoFogDepthFactor: number;
-    /** An explicit user draw-distance choice bypasses the preset/profile cap. */
+    /** Explicit user draw distance bypasses preset caps, but not an iOS tier cap. */
     explicitDrawDistance: number | null;
     /** An explicit user FPS choice (0 = uncapped), or null when the preset supplies it. */
     explicitFpsLimit: number | null;
+    /** Present only on iOS; Android and desktop keep their existing behavior. */
+    iosMemoryBudget?: IosMemoryBudgetProfile;
 }
 
 const AUTO_KEY = "osrs.performance.autoTier";
@@ -77,6 +87,14 @@ const handheldCaps = {
     sceneChunkMaxBytes: 24 << 20,
     // Interim until the resource ledger can prove 2x fits at the current canvas size.
     sceneMsaaSamples: 0,
+};
+
+const iosCaps = {
+    // The HUD is the largest per-frame JS cost on a phone when not capped.
+    hudMaxHz: 25,
+    hudSizeCacheMs: 500,
+    unanimatedPlayerCount: 25,
+    maxPlayersPerMap: 32,
 };
 
 function readNumber(value: unknown): number | undefined {
@@ -386,7 +404,12 @@ function presetValues(preset: PerformancePreset, facts: PerformanceFacts) {
 function buildPolicy(
     mode: PerformanceMode,
     facts: PerformanceFacts,
-    overrides: { sceneResolution: number; drawDistance: number; fpsLimit: number },
+    overrides: {
+        sceneResolution: number;
+        drawDistance: number;
+        fpsLimit: number;
+        iosMemoryProfile: IosMemoryOverride;
+    },
     resolvedAutoTier?: PerformanceTier,
 ): PerformancePolicy {
     const auto = mode === PerformanceMode.AUTO;
@@ -395,6 +418,7 @@ function buildPolicy(
         : (mode as PerformanceTier);
     const preset: PerformancePreset = auto && facts.handheld ? "auto-mobile" : tier;
     const base = presetValues(preset, facts);
+    const iosMemoryBudget = resolveIosMemoryBudget(facts, overrides.iosMemoryProfile);
 
     const explicitDrawDistance = overrides.drawDistance > 0 ? overrides.drawDistance : null;
     const explicitSceneResolution =
@@ -404,21 +428,50 @@ function buildPolicy(
     const explicitFps = overrides.fpsLimit >= 0 ? overrides.fpsLimit : null;
 
     const handheld = facts.handheld;
+    const ios = iosMemoryBudget !== undefined;
     const workerCount = handheld
         ? Math.min(base.workerCount, handheldCaps.workerCount)
         : base.workerCount;
     const mapSquareCacheLimit = handheld
-        ? Math.min(base.mapSquareCacheLimit, handheldCaps.mapSquareCacheLimit)
+        ? Math.min(
+              base.mapSquareCacheLimit,
+              iosMemoryBudget?.mapSquareCacheLimit ?? handheldCaps.mapSquareCacheLimit,
+          )
         : base.mapSquareCacheLimit;
+    const drawDistanceCap = iosMemoryBudget
+        ? Math.min(base.drawDistanceCap, iosMemoryBudget.drawDistanceCap)
+        : base.drawDistanceCap;
+    const lodThresholdCap = iosMemoryBudget
+        ? Math.min(base.lodThresholdCap, iosMemoryBudget.lodThresholdCap)
+        : base.lodThresholdCap;
     const sceneChunkMaxSquares = handheld
-        ? Math.min(base.sceneChunkMaxSquares, handheldCaps.sceneChunkMaxSquares)
+        ? Math.min(
+              base.sceneChunkMaxSquares,
+              iosMemoryBudget?.sceneChunkMaxSquares ?? handheldCaps.sceneChunkMaxSquares,
+          )
         : base.sceneChunkMaxSquares;
     const sceneChunkMaxBytes = handheld
-        ? Math.min(base.sceneChunkMaxBytes, handheldCaps.sceneChunkMaxBytes)
+        ? Math.min(
+              base.sceneChunkMaxBytes,
+              iosMemoryBudget?.sceneChunkMaxBytes ?? handheldCaps.sceneChunkMaxBytes,
+          )
         : base.sceneChunkMaxBytes;
     const sceneMsaaSamples = handheld
         ? Math.min(base.sceneMsaaSamples, handheldCaps.sceneMsaaSamples)
         : base.sceneMsaaSamples;
+    // 0 means uncapped in the preset table; iOS still needs a HUD rate and a size cache.
+    const hudMaxHz = ios
+        ? (base.hudMaxHz > 0 ? Math.min(base.hudMaxHz, iosCaps.hudMaxHz) : iosCaps.hudMaxHz)
+        : base.hudMaxHz;
+    const hudSizeCacheMs = ios
+        ? (base.hudSizeCacheMs > 0
+            ? Math.min(base.hudSizeCacheMs, iosCaps.hudSizeCacheMs)
+            : iosCaps.hudSizeCacheMs)
+        : base.hudSizeCacheMs;
+    // An explicit choice cannot lift an iOS budget above its tier's cap.
+    const effectiveExplicitDrawDistance = explicitDrawDistance !== null && iosMemoryBudget
+        ? Math.min(explicitDrawDistance, iosMemoryBudget.drawDistanceCap)
+        : explicitDrawDistance;
 
     return {
         mode,
@@ -427,8 +480,8 @@ function buildPolicy(
         auto,
         facts,
         sceneResolution: explicitSceneResolution ?? base.sceneResolution,
-        drawDistanceCap: explicitDrawDistance ?? base.drawDistanceCap,
-        lodThresholdCap: base.lodThresholdCap,
+        drawDistanceCap: effectiveExplicitDrawDistance ?? drawDistanceCap,
+        lodThresholdCap,
         fpsLimit: explicitFps ?? base.fpsLimit,
         sceneMsaaSamples,
         workerCount,
@@ -439,16 +492,22 @@ function buildPolicy(
         cacheRestore: handheld ? false : base.cacheRestore,
         cachePrefetch: handheld ? false : base.cachePrefetch,
         nearbyOnlyMaps: handheld ? true : base.nearbyOnlyMaps,
-        oneMapSquarePerFrame: base.oneMapSquarePerFrame,
-        hudMaxHz: base.hudMaxHz,
-        hudSizeCacheMs: base.hudSizeCacheMs,
-        unanimatedPlayerCount: base.unanimatedPlayerCount,
-        maxPlayersPerMap: base.maxPlayersPerMap,
-        reducedOverlayWork: base.reducedOverlayWork,
+        oneMapSquarePerFrame: ios ? true : base.oneMapSquarePerFrame,
+        mapViewMarginTiles: iosMemoryBudget?.mapViewMarginTiles ?? 8,
+        hudMaxHz,
+        hudSizeCacheMs,
+        unanimatedPlayerCount: ios
+            ? Math.min(base.unanimatedPlayerCount, iosCaps.unanimatedPlayerCount)
+            : base.unanimatedPlayerCount,
+        maxPlayersPerMap: ios
+            ? Math.min(base.maxPlayersPerMap, iosCaps.maxPlayersPerMap)
+            : base.maxPlayersPerMap,
+        reducedOverlayWork: ios ? true : base.reducedOverlayWork,
         colorBanding: base.colorBanding,
         autoFogDepthFactor: base.autoFogDepthFactor,
-        explicitDrawDistance,
+        explicitDrawDistance: effectiveExplicitDrawDistance,
         explicitFpsLimit: explicitFps,
+        iosMemoryBudget,
     };
 }
 
@@ -463,6 +522,7 @@ function readConfig(configManager: ConfigManager) {
         sceneResolution: config.sceneResolution(),
         drawDistance: config.drawDistance(),
         fpsLimit: config.fpsLimit(),
+        iosMemoryProfile: config.iosMemoryProfile() as IosMemoryOverride,
     };
 }
 
@@ -503,17 +563,22 @@ export function computePerformancePolicy(
     return buildPolicy(mode, facts, overrides, resolvedAutoTier);
 }
 
+function activatePolicy(policy: PerformancePolicy): PerformancePolicy {
+    configureIosMemoryBudget(policy.iosMemoryBudget);
+    return policy;
+}
+
 export function initPerformancePolicy(configManager: ConfigManager): PerformancePolicy {
     if (currentPolicy && currentConfigManager === configManager) return currentPolicy;
     currentConfigManager = configManager;
-    currentPolicy = computePerformancePolicy(configManager);
+    currentPolicy = activatePolicy(computePerformancePolicy(configManager));
     for (const listener of listeners) listener(currentPolicy);
     return currentPolicy;
 }
 
 export function refreshPerformancePolicy(): PerformancePolicy {
     currentConfigManager ??= new ConfigManager();
-    currentPolicy = computePerformancePolicy(currentConfigManager);
+    currentPolicy = activatePolicy(computePerformancePolicy(currentConfigManager));
     for (const listener of listeners) listener(currentPolicy);
     return currentPolicy;
 }
@@ -523,7 +588,7 @@ export function getPerformancePolicy(): PerformancePolicy {
         // The worker count is chosen in the React tree before OsrsClient constructs RuneLite,
         // so the first read must already use the saved mode and the same Auto probe result.
         currentConfigManager ??= new ConfigManager();
-        currentPolicy = computePerformancePolicy(currentConfigManager);
+        currentPolicy = activatePolicy(computePerformancePolicy(currentConfigManager));
     }
     return currentPolicy;
 }
@@ -537,14 +602,18 @@ export interface WorkerPerformancePolicy {
     mapSquareCacheLimit: number;
     sceneChunkMaxSquares: number;
     sceneChunkMaxBytes: number;
+    /** iOS-only sparse-cache memory cap; undefined keeps the existing unlimited cache. */
+    mobileCacheBudgetBytes?: number;
 }
 
 export function getWorkerPerformancePolicy(): WorkerPerformancePolicy {
     const policy = getPerformancePolicy();
+    const mobileCacheBudgetBytes = policy.iosMemoryBudget?.sparseCacheBytes;
     return {
         mapSquareCacheLimit: policy.mapSquareCacheLimit,
         sceneChunkMaxSquares: policy.sceneChunkMaxSquares,
         sceneChunkMaxBytes: policy.sceneChunkMaxBytes,
+        ...(mobileCacheBudgetBytes !== undefined ? { mobileCacheBudgetBytes } : {}),
     };
 }
 
@@ -569,6 +638,7 @@ export function resetPerformancePolicyForTests(): void {
     currentConfigManager = undefined;
     clearAutoCache();
     listeners.clear();
+    configureIosMemoryBudget(undefined);
 }
 
 export function _setAutoCacheForTests(signature: string, tier: PerformanceTier, probeMs?: number): void {

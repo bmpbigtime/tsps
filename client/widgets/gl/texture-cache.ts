@@ -10,6 +10,7 @@ import { CustomItemRegistry } from "../../custom/items/CustomItemRegistry";
 import { CustomModelRegistry } from "../../custom/items/CustomModelRegistry";
 import { requestServerSprite } from "../../custom/sprites/ServerSprites";
 import { getCustomModIconCanvas } from "../../common/gamemode/GamemodeContentStore";
+import { itemIconTextureLimit } from "../../common/utils/HandheldMemoryLimits";
 
 type Texture = { tex: WebGLTexture; w: number; h: number };
 
@@ -202,14 +203,13 @@ function buildSpriteMask(texture: Texture, canvas: HTMLCanvasElement): SpriteMas
 }
 
 // Item icons are keyed by quantity, so bank, shop and inventory stacks make a new one for
-// every count they show. Keep the most recently drawn ones (36x32 each, ~9 MB at the cap).
-const ITEM_ICON_TEXTURE_MAX = 2048;
-
+// every count they show. Keep the most recently drawn ones bounded (2048 desktop, 256 phone).
 export class TextureCache {
     private glr: GLRenderer;
     /** Item icon texture keys, least recently drawn first. */
     private itemIconKeys = new Set<string>();
     private itemContentKey = "";
+    private readonly itemIconLimit: number;
     private spriteIndex: CacheIndex;
     private itemIconCanvas?: (
         itemId: number,
@@ -233,10 +233,12 @@ export class TextureCache {
             shadow?: number,
             quantityMode?: number,
         ) => HTMLCanvasElement | undefined,
+        limits?: { itemIcon?: number },
     ) {
         this.glr = glr;
         this.spriteIndex = spriteIndex;
         this.itemIconCanvas = itemIconCanvas;
+        this.itemIconLimit = Math.max(1, limits?.itemIcon ?? itemIconTextureLimit());
     }
 
     getCacheStats(): {
@@ -524,7 +526,7 @@ export class TextureCache {
         const keys = this.itemIconKeys;
         keys.delete(key);
         keys.add(key);
-        if (keys.size <= ITEM_ICON_TEXTURE_MAX) return;
+        if (keys.size <= this.itemIconLimit) return;
         // Icons are drawn right after lookup and never held, so the oldest can go.
         const oldest = keys.values().next().value as string;
         keys.delete(oldest);

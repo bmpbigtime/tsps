@@ -7,6 +7,7 @@ import { MapManager } from "../MapManager";
 import { setMapSquareCacheLimit } from "../worker/MapSquareCache";
 import { setSceneChunkCacheLimits } from "../../render/loader/SceneChunkCache";
 import { PerformanceConfig, PerformanceMode } from "./PerformanceConfig";
+import { resetMobileAdaptiveQuality } from "../../render/render/MobileAdaptiveQuality";
 import {
     clearAutoProbeCache,
     getPerformancePolicy,
@@ -36,7 +37,7 @@ export class PerformancePlugin extends Plugin {
         name: "Performance",
         description:
             "One graphics preset for low-end PCs: Auto, Low, Medium or High, with scene-resolution, " +
-            "draw-distance and FPS overrides. Mobile memory limits still apply on High.",
+            "draw-distance and FPS overrides. On iOS, memory and mobile limits still apply on High.",
         tags: ["graphics", "performance", "fps", "low detail", "mobile"],
         enabledByDefault: true,
         toggleable: false,
@@ -77,6 +78,8 @@ export class PerformancePlugin extends Plugin {
             // Selecting Auto is the user's "re-detect" action: do not reuse an older probe tier.
             clearAutoProbeCache();
         }
+        // A new preset/override starts from the full scene scale before adapting again.
+        resetMobileAdaptiveQuality();
         refreshPerformancePolicy();
         applyPolicyToClient(this.client, getPerformancePolicy());
     }

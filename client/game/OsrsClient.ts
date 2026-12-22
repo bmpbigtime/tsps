@@ -307,6 +307,7 @@ import { Js5RangeClient } from "../rs/cache/js5/Js5RangeClient";
 import { isJs5CoordinatorMessage } from "../rs/cache/js5/Js5Coordinator";
 import { PresenceBitset } from "../rs/cache/js5/PresenceBitset";
 import { SparseMemoryStore } from "../rs/cache/store/SparseMemoryStore";
+import { getPerformancePolicy } from "./performance/PerformancePolicy";
 import { CacheList, LoadedCache, getSparsePersistence, startSparsePrefetch } from "./Caches";
 import { Camera, CameraView, ProjectionType } from "./Camera";
 import {
@@ -634,6 +635,7 @@ export class OsrsClient {
     private js5Coordinator?: BroadcastChannel;
     private js5SweepTimer?: ReturnType<typeof setInterval>;
     private unsubscribeDat2Chunks?: () => void;
+    private unsubscribeDat2Evicts?: () => void;
     loaderFactory!: CacheLoaderFactory;
     widgetManager!: WidgetManager;
     widgetSessionManager!: WidgetSessionManager;
@@ -1017,6 +1019,7 @@ export class OsrsClient {
     // Client tick loop (20ms cycles). This must continue even when rendering is throttled
     // (e.g., alt-tab / background) so movement queues do not overflow and desync.
     private clientTickLoopRunning: boolean = false;
+    private clientTickSuspended: boolean = false;
     private clientTickTimer?: ReturnType<typeof setTimeout>;
     private clientTickLastNowMs: number = 0;
     private clientTickAccumulatedMs: number = 0;
@@ -7137,8 +7140,12 @@ export class OsrsClient {
     }
 
     startClientTickLoop(): void {
-        if (this.clientTickLoopRunning) return;
+        if (this.clientTickLoopRunning) {
+            if (this.clientTickSuspended) this.resumeClientTickLoop();
+            return;
+        }
         this.clientTickLoopRunning = true;
+        this.clientTickSuspended = false;
         const perf = (globalThis as any)?.performance;
         const nowMs =
             perf && typeof perf.now === "function" ? (perf.now.call(perf) as number) : Date.now();
@@ -7149,9 +7156,12 @@ export class OsrsClient {
         // This ensures rebuildchatbox's dedup check (varcint1112 vs clientclock) won't
         // false-match when chatbox_init and markChatTransmit happen within 20ms.
         this.runClientTicks(1);
+        this.scheduleClientTickStep();
+    }
 
+    private scheduleClientTickStep(): void {
         const step = () => {
-            if (!this.clientTickLoopRunning) return;
+            if (!this.clientTickLoopRunning || this.clientTickSuspended) return;
             const perf = (globalThis as any)?.performance;
             const now =
                 perf && typeof perf.now === "function"
@@ -7193,8 +7203,37 @@ export class OsrsClient {
         this.clientTickTimer = setTimeout(step, 0);
     }
 
+    /** Handhelds stop the 5ms tick scheduler while the page is hidden instead of letting
+     * throttled timers build a backlog and fire a burst when the app returns. */
+    suspendClientTickLoop(): void {
+        if (!this.clientTickLoopRunning) return;
+        this.clientTickSuspended = true;
+        try {
+            if (this.clientTickTimer) clearTimeout(this.clientTickTimer);
+        } catch {}
+        this.clientTickTimer = undefined;
+        this.clientTickLastNowMs = 0;
+        this.clientTickAccumulatedMs = 0;
+    }
+
+    resumeClientTickLoop(): void {
+        if (!this.clientTickLoopRunning || !this.clientTickSuspended) return;
+        this.clientTickSuspended = false;
+        const perf = (globalThis as any)?.performance;
+        const now =
+            perf && typeof perf.now === "function" ? (perf.now.call(perf) as number) : Date.now();
+        // Start fresh rather than catching up the entire background duration.
+        this.clientTickLastNowMs = now;
+        this.clientTickAccumulatedMs = 0;
+        this.runClientTicks(1);
+        if (this.clientTickLoopRunning && !this.clientTickSuspended) {
+            this.scheduleClientTickStep();
+        }
+    }
+
     stopClientTickLoop(): void {
         this.clientTickLoopRunning = false;
+        this.clientTickSuspended = false;
         this.continuousMovement?.reset();
         try {
             if (this.clientTickTimer) clearTimeout(this.clientTickTimer);
@@ -7423,9 +7462,10 @@ export class OsrsClient {
                 const persistence = getSparsePersistence(cache);
                 if (persistence) {
                     js5.readStored = (start, length) => persistence.read(start, length);
-                    js5.onFetched((byteOffset, bytes) =>
-                        persistence.queue(byteOffset, bytes.byteLength),
-                    );
+                    js5.onFetched((byteOffset, bytes) => {
+                        persistence.queue(byteOffset, bytes.byteLength);
+                        persistence.scheduleEviction();
+                    });
                     // Worker fetches land in the shared buffer without
                     // notifying us; sweep to persist them too.
                     this.js5SweepTimer = setInterval(() => persistence.sweep(presence), 5000);
@@ -7444,6 +7484,10 @@ export class OsrsClient {
         this.unsubscribeDat2Chunks?.();
         this.unsubscribeDat2Chunks = cache.sparse?.dat2.onChunk((index, chunk) =>
             this.workerPool.addCacheChunk(index, chunk));
+        this.unsubscribeDat2Evicts?.();
+        this.unsubscribeDat2Evicts = cache.sparse?.dat2.onEvict((index) => {
+            if (cache.sparse?.dat2.shared) this.workerPool.dropCacheChunk(index);
+        });
 
         // Initialize worker pool early - it needs cache files but not indices
         const paletteGamma = gammaFromScreenBrightness(loadScreenBrightness());
@@ -8428,9 +8472,11 @@ export class OsrsClient {
         // Keep one extra ring warm for short camera/player oscillations.
         const warmRadius = mapRadius + 1;
         const warmGridSize = (warmRadius * 2 + 1) ** 2;
+        const maxResidentMaps = getPerformancePolicy().iosMemoryBudget?.maxResidentMaps ??
+            MOBILE_MAX_RESIDENT_MAPS;
         const mapBudget = Math.max(
             activeGridSize,
-            Math.min(MOBILE_MAX_RESIDENT_MAPS, warmGridSize),
+            Math.min(maxResidentMaps, warmGridSize),
         );
         try {
             this.renderer.mapManager.setMaxResidentMaps(mapBudget);
@@ -9736,6 +9782,10 @@ export class OsrsClient {
             }
         }
         this.js5 = undefined;
+        this.unsubscribeDat2Chunks?.();
+        this.unsubscribeDat2Chunks = undefined;
+        this.unsubscribeDat2Evicts?.();
+        this.unsubscribeDat2Evicts = undefined;
 
         // Reset world state first (full reset on dispose)
         this.resetWorld(true);

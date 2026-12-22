@@ -31,6 +31,7 @@ import {
 import { sendLogin } from "../../../network/ServerConnection";
 import { flushPackets } from "../../../network/packet";
 import { createTextureArray } from "../../../picogl/PicoTexture";
+import { iosMemoryBudget } from "../../../game/performance/IosMemoryBudget";
 import { RS_TO_RADIANS } from "../../../rs/MathConstants";
 import { CollisionFlag } from "../../../common/CollisionFlag";
 import {
@@ -212,6 +213,10 @@ export function initTextureArray(host: WebGLOsrsRendererHost, ) {
             TEXTURE_SIZE,
             host.textureLayerCount,
             {},
+        );
+        iosMemoryBudget.setUsage(
+            "textures",
+            Math.ceil(host.textureLayerCount * TEXTURE_SIZE * TEXTURE_SIZE * 4 * (4 / 3)),
         );
 
         host.updateTextureFiltering();

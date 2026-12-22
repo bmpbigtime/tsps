@@ -1,7 +1,8 @@
 import { CacheLike, openCache } from "../CacheFiles";
 import { Sector } from "../store/Sector";
-import type { SparseDat2 } from "../store/SparseDat2";
+import { SparseDat2 } from "../store/SparseDat2";
 import { PresenceBitset } from "./PresenceBitset";
+import { iosMemoryBudget } from "../../../game/performance/IosMemoryBudget";
 
 const RANGE_SEGMENT = "/range/";
 const MANIFEST_SEGMENT = "/range/manifest";
@@ -24,8 +25,12 @@ export class Js5Persistence {
     private readonly persistedSectors: Uint8Array;
     private pendingRuns: SectorRun[] = [];
     private flushTimer: ReturnType<typeof setTimeout> | undefined;
+    private evictTimer: ReturnType<typeof setTimeout> | undefined;
     private flushChain: Promise<void> = Promise.resolve();
     private storedRanges?: Promise<StoredRange[]>;
+    private memoryBudgetBytes?: number;
+    private evictedBytes = 0;
+    private onEvict?: (freedBytes: number, totalEvictedBytes: number, residentBytes: number) => void;
 
     static async readManifest(
         cacheName: string,
@@ -58,11 +63,108 @@ export class Js5Persistence {
     constructor(
         private readonly cacheName: string,
         private readonly dat2Path: string,
-        private readonly buffer: Pick<SparseDat2, "byteLength" | "read">,
+        private readonly buffer: Pick<SparseDat2, "byteLength" | "read" | "allocatedBytes"> &
+            Partial<Pick<SparseDat2, "evictOldest">>,
+        /**
+         * Which sectors actually hold data. Absent sectors never block evicting a chunk, and
+         * evicted chunks have their presence bits cleared so a later partial refill of the same
+         * chunk cannot make untouched sectors look present.
+         */
+        private readonly presence?: Pick<PresenceBitset, "hasSectors" | "clearSectors">,
     ) {
         this.cachePromise = openCache(cacheName);
         const sectorCount = Math.ceil(buffer.byteLength / Sector.SIZE);
         this.persistedSectors = new Uint8Array((sectorCount + 7) >> 3);
+    }
+
+    /**
+     * Defer an eviction check past the current fetch batch so a chunk just restored from
+     * storage stays resident until the caller retries its read.
+     */
+    scheduleEviction(): void {
+        if (this.memoryBudgetBytes === undefined || this.evictTimer !== undefined) return;
+        this.evictTimer = setTimeout(() => {
+            this.evictTimer = undefined;
+            this.maybeEvict();
+        }, 0);
+    }
+
+    /** Enforce the memory budget now (callers that just finished persisting/restoring ranges). */
+    evictNow(): void {
+        this.maybeEvict();
+    }
+
+    /**
+     * Caps the in-memory sparse dat2 to `bytes` by dropping least-recently-used chunks once
+     * every sector they hold data for is persisted. A dropped chunk is restored from
+     * CacheStorage by Js5RangeClient.readStored on the next miss, without a network request.
+     */
+    setMemoryBudget(bytes: number | undefined): void {
+        this.memoryBudgetBytes =
+            bytes !== undefined && Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : undefined;
+        this.maybeEvict();
+        this.reportResident();
+    }
+
+    /** Evicts only as much as the iOS ledger requests; the tier budget stays configured. */
+    trimTo(targetResidentBytes: number): number {
+        const target = Math.max(0, Math.floor(Number.isFinite(targetResidentBytes) ? targetResidentBytes : 0));
+        return this.evictDownTo(target);
+    }
+
+    setEvictListener(
+        listener: (freedBytes: number, totalEvictedBytes: number, residentBytes: number) => void,
+    ): void {
+        this.onEvict = listener;
+    }
+
+    getMemoryStats(): { budgetBytes?: number; evictedBytes: number; residentBytes: number } {
+        return {
+            budgetBytes: this.memoryBudgetBytes,
+            evictedBytes: this.evictedBytes,
+            residentBytes: this.buffer.allocatedBytes,
+        };
+    }
+
+    private reportResident(): void {
+        iosMemoryBudget.setUsage("cache", this.buffer.allocatedBytes);
+    }
+
+    private maybeEvict(): void {
+        if (this.memoryBudgetBytes === undefined) return;
+        this.evictDownTo(this.memoryBudgetBytes);
+    }
+
+    private evictDownTo(maxBytes: number): number {
+        const evictOldest = this.buffer.evictOldest;
+        if (typeof evictOldest !== "function") return 0;
+        const sectorCount = Math.ceil(this.buffer.byteLength / Sector.SIZE);
+        const freed = evictOldest.call(
+            this.buffer,
+            maxBytes,
+            (index: number) => {
+                const start = index * SparseDat2.CHUNK_SECTORS;
+                const end = Math.min(start + SparseDat2.CHUNK_SECTORS, sectorCount);
+                for (let sector = start; sector < end; sector++) {
+                    // Sectors never fetched (or no longer tracked) hold no data to restore.
+                    if (this.presence && !this.presence.hasSectors(sector, 1)) continue;
+                    if (!this.isSectorPersisted(sector)) return false;
+                }
+                return true;
+            },
+            (index: number) => {
+                if (!this.presence) return;
+                const start = index * SparseDat2.CHUNK_SECTORS;
+                const end = Math.min(start + SparseDat2.CHUNK_SECTORS, sectorCount);
+                this.presence.clearSectors(start, end - start);
+            },
+        );
+        if (freed > 0) {
+            this.evictedBytes += freed;
+            this.onEvict?.(freed, this.evictedBytes, this.buffer.allocatedBytes);
+        }
+        this.reportResident();
+        return freed;
     }
 
     async writeManifest(version: string): Promise<void> {
@@ -121,10 +223,14 @@ export class Js5Persistence {
                 apply(byteOffset, bytes);
                 this.markPersisted(byteOffset, bytes.byteLength);
                 restored += bytes.byteLength;
+                // Keep a mobile-capped cache from spiking while restoring a large persisted set.
+                this.maybeEvict();
             }
         } catch (e) {
             console.warn("[js5] Failed restoring persisted ranges:", e);
         }
+        this.maybeEvict();
+        this.reportResident();
         return restored;
     }
 
@@ -187,6 +293,7 @@ export class Js5Persistence {
 
     /** Queue a fetched byte range for persistence (write-behind, coalesced). */
     queue(byteOffset: number, byteLength: number): void {
+        this.reportResident();
         const start = Math.floor(byteOffset / Sector.SIZE);
         const endByte = Math.min(byteOffset + byteLength, this.buffer.byteLength);
         const end =
@@ -272,6 +379,7 @@ export class Js5Persistence {
                     console.warn("[js5] Failed persisting range:", e);
                 }
             }
+            this.maybeEvict();
         }).catch((e) => {
             console.warn("[js5] Failed persisting ranges:", e);
         });
@@ -292,7 +400,7 @@ export class Js5Persistence {
         }
         const startByte = start * Sector.SIZE;
         const endByte = Math.min(end * Sector.SIZE, this.buffer.byteLength);
-        const copy = this.buffer.read(startByte, endByte - startByte);
+        const copy = this.buffer.read(startByte, endByte - startByte, false);
 
         const url = `${this.dat2Path}${RANGE_SEGMENT}?s=${start}&n=${end - start}`;
         const resp = new Response(copy, {
@@ -309,6 +417,13 @@ export class Js5Persistence {
         } catch {}
         await cache.put(url, resp);
         this.markPersisted(startByte, endByte - startByte);
+        // Keep the in-memory range listing current so this session can read back a range it
+        // just persisted (including a chunk evicted from memory later in the same session).
+        const stored = await this.stored();
+        if (!stored.some((range) => range.key === url)) {
+            stored.push({ start: startByte, end: startByte + copy.byteLength, key: url });
+            stored.sort((a, b) => a.start - b.start || b.end - a.end);
+        }
     }
 
     private mergePendingRuns(): SectorRun[] {

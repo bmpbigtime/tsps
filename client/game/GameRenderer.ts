@@ -27,6 +27,7 @@ import type { SdMapData } from "../render/loader/SdMapData";
 import type { SdMapLoaderInput } from "../render/loader/SdMapLoaderInput";
 import { resolveMapLoadingPadding } from "../render/RenderDistancePolicy";
 import type { HdCpuUsageLimit } from "./plugins/hd/HdConfig";
+import { iosMemoryBudget, IOS_MB } from "./performance/IosMemoryBudget";
 
 const HD_CPU_WORKER_RATIO: Readonly<Record<HdCpuUsageLimit, number>> = { MAX: 1, HIGH: 0.75, MEDIUM: 0.5, LOW: 0.25, MINIMAL: 0 };
 const HD_UNFOCUSED_DELAY_MS = 15_000;
@@ -91,6 +92,7 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
     widgetsOverlay?: WidgetsOverlay;
     private readonly minimapSources = new Map<number, SdMapLoaderInput>();
     private readonly minimapRequests = new Map<number, { source: SdMapLoaderInput; retryAt: number }>();
+    private readonly unregisterMapBudgetShedder?: () => void;
     private hdUnfocusedAt?: number;
 
     registerMinimapSource(data: SdMapData): void {
@@ -281,6 +283,16 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
             this.minimapSources.delete(getMapSquareId(map.mapX, map.mapY));
             for (let level = 0; level < 4; level++) this.minimapRequests.delete(getMapPlaneId(map.mapX, map.mapY, level));
         });
+        this.unregisterMapBudgetShedder = iosMemoryBudget.registerShedder(
+            "game-renderer-offscreen-maps",
+            "geometry",
+            (requiredBytes) => {
+                const loaded = this.mapManager.mapSquares.size;
+                const average = loaded > 0 ? this.stats.geometryGpuBytes / loaded : 12 * IOS_MB;
+                const count = Math.max(1, Math.ceil(requiredBytes / Math.max(1, average)));
+                return this.mapManager.shedOffscreenMaps(count);
+            },
+        );
     }
 
     protected override getEffectiveFpsLimit(): number {
@@ -363,12 +375,25 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
         super.stop();
     }
 
+    protected override onVisibilityPause(): void {
+        try {
+            this.osrsClient.suspendClientTickLoop();
+        } catch {}
+    }
+
+    protected override onVisibilityResume(): void {
+        try {
+            this.osrsClient.resumeClientTickLoop();
+        } catch {}
+    }
+
     override async init() {
         this.osrsClient.inputManager.init(this.canvas);
     }
 
     override cleanUp(): void {
         this.hdUnfocusedAt = undefined;
+        this.unregisterMapBudgetShedder?.();
         this.clearMinimapSources();
         this.osrsClient.inputManager.cleanUp();
     }
@@ -442,6 +467,8 @@ export abstract class GameRenderer<T extends MapSquare = MapSquare> extends Rend
             ClientState.baseX, ClientState.baseY,
             resolveMapLoadingPadding(client, MapManager.getSceneryPadding(distance)),
             distance,
+            undefined,
+            getPerformancePolicy().mapViewMarginTiles,
         );
     }
 

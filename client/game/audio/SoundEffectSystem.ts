@@ -1,4 +1,6 @@
 import { SoundEffectLoader } from "../../rs/audio/SoundEffectLoader";
+import { soundEffectMemoryLimits } from "../../common/utils/HandheldMemoryLimits";
+import { iosMemoryBudget } from "../performance/IosMemoryBudget";
 import type { RawSoundData } from "../../rs/audio/legacy/SoundEffect";
 import type { SeqSoundEffect } from "../../rs/config/seqtype/SeqType";
 import {
@@ -183,7 +185,7 @@ export class SoundEffectSystem {
     private masterVolume = 1.0;
     private ambientVolume = 1.0; // Separate volume for area/ambient sounds
     private readonly activeSources: AudioBufferSourceNode[] = [];
-    private readonly maxSimultaneous = 32;
+    private readonly maxSimultaneous: number;
     private readonly ambientSounds = new Map<string, ActiveAmbientSound>();
     /** Keys of the emitters seen this updateAmbientSounds call (reused each frame). */
     private readonly activeAmbientKeys = new Set<string>();
@@ -198,10 +200,30 @@ export class SoundEffectSystem {
     private disposed = false;
     // Memory leak fix: track context resume listener cleanup
     private contextResumeCleanup: (() => void) | null = null;
-    private readonly MAX_CACHE_SIZE = 100;
+    private readonly maxCachedEntries: number;
+    private readonly maxCachedBytes: number;
+    private decodedCacheBytes = 0;
 
-    constructor(loader: SoundEffectLoader) {
+    constructor(
+        loader: SoundEffectLoader,
+        limits = soundEffectMemoryLimits(),
+    ) {
         this.loader = loader;
+        this.maxCachedEntries = Math.max(1, limits.maxCachedEntries | 0);
+        this.maxCachedBytes = Math.max(0, limits.maxCachedBytes);
+        this.maxSimultaneous = Math.max(1, limits.maxSimultaneousSources | 0);
+    }
+
+    /** Estimated retained PCM bytes (decoded cache + active playback buffers). */
+    getAudioMemoryBytes(): number {
+        let bytes = this.decodedCacheBytes;
+        for (const source of this.activeSources) {
+            try {
+                const buffer = source.buffer;
+                if (buffer) bytes += buffer.length * Math.max(1, buffer.numberOfChannels) * 4;
+            } catch {}
+        }
+        return bytes;
     }
 
     updateListenerPosition(x: number, y: number, z: number): void {
@@ -300,7 +322,11 @@ export class SoundEffectSystem {
     private decode(soundId: number, loadedRaw?: RawSoundData, trimOnset = true): DecodedSound | undefined {
         const cacheKey = this.cacheKey(soundId, trimOnset);
         const cached = this.decodedCache.get(cacheKey);
-        if (cached) return cached;
+        if (cached) {
+            this.decodedCache.delete(cacheKey);
+            this.decodedCache.set(cacheKey, cached);
+            return cached;
+        }
 
         // With a decoder thread, a sound not decoded yet is left to loadWithRetry: a synth can
         // take longer than a frame.
@@ -318,19 +344,29 @@ export class SoundEffectSystem {
         }
 
         this.decodedCache.set(cacheKey, decoded);
-
-        // Memory leak fix: evict oldest entries if cache too large
-        if (this.decodedCache.size > this.MAX_CACHE_SIZE) {
-            const keysToDelete = Array.from(this.decodedCache.keys()).slice(
-                0,
-                this.decodedCache.size - this.MAX_CACHE_SIZE,
-            );
-            for (const key of keysToDelete) {
-                this.decodedCache.delete(key);
-            }
-        }
+        this.decodedCacheBytes += Math.max(0, decoded.channelData?.byteLength ?? 0);
+        this.evictDecodedCache(cacheKey);
+        iosMemoryBudget.setUsage("audio", this.getAudioMemoryBytes());
 
         return decoded;
+    }
+
+    private evictDecodedCache(protectedKey: string): void {
+        // Keep the sound just decoded even if it alone exceeds the byte budget; a long ambient
+        // loop must still be usable without being decoded again on the next frame.
+        while (
+            this.decodedCache.size > 1 &&
+            (this.decodedCache.size > this.maxCachedEntries ||
+                this.decodedCacheBytes > this.maxCachedBytes)
+        ) {
+            const oldestKey = this.decodedCache.keys().next().value as string | undefined;
+            if (oldestKey === undefined || oldestKey === protectedKey) break;
+            const oldest = this.decodedCache.get(oldestKey);
+            this.decodedCache.delete(oldestKey);
+            if (oldest) {
+                this.decodedCacheBytes -= Math.max(0, oldest.channelData?.byteLength ?? 0);
+            }
+        }
     }
 
     /**
@@ -438,8 +474,8 @@ export class SoundEffectSystem {
     ): AudioBuffer {
         const length = sound.channelData.length;
         const buffer = ctx.createBuffer(1, length, sound.sampleRate);
-        const data = new Float32Array(sound.channelData); // Clone to avoid modifying cache
-        buffer.copyToChannel(data, 0);
+        // copyToChannel copies into the AudioBuffer; a temporary clone would double the peak.
+        buffer.copyToChannel(sound.channelData as Float32Array<ArrayBuffer>, 0);
         return buffer;
     }
 
@@ -1395,6 +1431,8 @@ export class SoundEffectSystem {
 
         // Clear caches
         this.decodedCache.clear();
+        this.decodedCacheBytes = 0;
         this.warnedSounds.clear();
+        iosMemoryBudget.setUsage("audio", 0);
     }
 }

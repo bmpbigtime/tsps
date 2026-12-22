@@ -41,6 +41,7 @@ export function updateWebGPUMapStreaming(renderer: WebGPURenderer, frameCount: n
         resolveMapLoadingPadding(client, padding),
         distance,
         client.editorRenderDistance === undefined ? client.clientPlugins.scenerySettings()?.retainReducedSceneryUntil : undefined,
+        getPerformancePolicy().mapViewMarginTiles,
     );
     syncSceneryDetail(renderer);
 }
