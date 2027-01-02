@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sub=$1; branch=$2; base=${3:-HEAD}
+if [ "$sub" != new ]; then exit 2; fi
+main=$(git rev-parse --show-toplevel)
+dir="$(dirname "$main")/$(basename "$main")-${branch//\//-}"
+git worktree add -q -b "$branch" "$dir" "$base"
+echo "$dir: slot 1, http://localhost:3101"
